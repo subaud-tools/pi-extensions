@@ -39,8 +39,10 @@ An entry with `"shared": true` connects to the tool's one shared channel
 instead of starting a server per session: channels.tools runs `command` with
 `args` plus `--shared`, which prints a unix socket's path, connects, sends a
 first line naming the session (`{"session", "cwd", "harness": "pi", "pid",
-"tmux", "tmux_pane"}`), then speaks the same MCP as over stdio. A dropped
-connection is retried like a crashed server, running `--shared` again first.
+"tmux", "tmux_pane"}`), then speaks the same MCP as over stdio. A shared channel that closes a live
+connection is exiting for a new binary, so channels.tools runs `--shared`
+again at once (it starts the replacement) and reconnects; after that, a
+dropped connection is retried with backoff like a crashed server.
 An entry without the key is spawned over stdio as before.
 
 Real-world servers: [muster](https://muster.tools) (`muster channel`, a
@@ -60,6 +62,8 @@ speak this protocol.
 - Identity for the session's own bash commands is not this package's job: pi sets `PI_SESSION_ID` per command, and on this rig [pi-quiet](../pi-quiet) copies it to `AGENT_SESSION_ID`, so a rig without pi-quiet has no `AGENT_SESSION_ID` in shell commands.
 - A server that crashes is retried with backoff; its tools re-register on
   reconnect. A misbehaving or non-conforming process is killed and logged.
+- A tool call to a channel that is not connected waits up to 10 seconds for
+  it to reconnect, then fails saying the channel is reconnecting.
 - Subagent sessions that `@tintinweb/pi-subagents` runs inside the parent's
   pi process open no connections of their own: they register their tools on
   the parent session's connections, so their calls act as the parent session,

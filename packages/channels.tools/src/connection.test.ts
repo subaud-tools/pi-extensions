@@ -435,3 +435,24 @@ test("a shared channel that closes the connection during tools/list is not taken
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a shared channel that keeps closing live connections is reconnected at once only once per retry base", async () => {
+  // A shared channel closing a live connection is reconnected at once (it is
+  // exiting for a new binary). One that does it every time must not become a
+  // reconnect loop: after one immediate reconnect it waits out the backoff.
+  const dir = mkdtempSync(join(tmpdir(), "chs-"));
+  const fake = await fakeSharedChannel(join(dir, "channel.sock"), "shared_status", { dropEveryConnection: true });
+  const { mgr, logs } = manager({ retryBaseMs: 2_000, retryMaxMs: 2_000 });
+  try {
+    await mgr.connectAll({
+      shared: { command: process.execPath, args: [SHARED_CMD, "channel"], env: { FAKE_SOCKET: fake.path }, shared: true },
+    }, "sid", dir);
+    await new Promise((r) => setTimeout(r, 1_000));
+    assert.equal(fake.connections.length, 2, `the first connection and one immediate reconnect; logs: ${logs.join(" | ")}`);
+    assert.ok(logs.some((l) => /retrying in 2s/.test(l)), `the second close waits out the backoff; logs: ${logs.join(" | ")}`);
+  } finally {
+    await mgr.closeAll();
+    await fake.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -32,6 +32,7 @@ type Deps = {
 type Registry = {
   owner?: object;
   connections?: () => Connection[];
+  whenConnected?: ConnectionManager["whenConnected"];
   // Settles once the owner's session_start has connected and registered.
   ready?: Promise<void>;
   // Child instances, re-registering their tools when the owner's connection
@@ -39,6 +40,10 @@ type Registry = {
   followers: Set<(connections: Connection[]) => void>;
 };
 const REGISTRY_KEY = Symbol.for("channels.tools/registry");
+// How long a tool call waits for its channel to connect again when it is not
+// live: long enough for a shared channel replaced by a new binary to come
+// back, short enough that a channel that stays down fails the call promptly.
+const RECONNECT_WAIT_MS = 10_000;
 function processRegistry(): Registry {
   const g = globalThis as { [REGISTRY_KEY]?: Registry };
   g[REGISTRY_KEY] ??= { followers: new Set() };
@@ -62,6 +67,11 @@ export function createExtension(pi: any, deps: Deps = {}): void {
   // The connections this instance's tools and instructions use.
   const liveConnections = (): Connection[] =>
     following ? (registry.connections?.() ?? []) : manager.connections();
+  // The connection named `name` once it is live again, or undefined.
+  const whenConnected = (name: string, signal?: AbortSignal): Promise<Connection | undefined> =>
+    following
+      ? (registry.whenConnected?.(name, RECONNECT_WAIT_MS, signal) ?? Promise.resolve(undefined))
+      : manager.whenConnected(name, RECONNECT_WAIT_MS, signal);
 
   const manager = new ConnectionManager({
     onEvent: (event) => {
@@ -299,7 +309,13 @@ export function createExtension(pi: any, deps: Deps = {}): void {
           // reads it as a clean success.
           // The connection live now, by name: a child instance's tools keep
           // working across the owner's reconnects and session replacements.
-          const target = liveConnections().find((c) => c.name === entry.server) ?? conn;
+          // A channel that is not live is waited for, never called through
+          // the closed client it left behind.
+          const target = liveConnections().find((c) => c.name === entry.server)
+            ?? (await whenConnected(entry.server, signal));
+          if (!target) {
+            throw new Error(`channel tool "${entry.original}" on ${entry.server} failed: the ${entry.server} channel is not connected; it is reconnecting, so try again shortly`);
+          }
           let result: unknown;
           try {
             result = await target.client.request(
@@ -357,6 +373,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
       following = false;
       registry.owner = self;
       registry.connections = () => manager.connections();
+      registry.whenConnected = (name, timeoutMs, signal) => manager.whenConnected(name, timeoutMs, signal);
       let markReady!: () => void;
       registry.ready = new Promise<void>((resolve) => { markReady = resolve; });
       try {
@@ -436,6 +453,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
     if (registry.owner === self) {
       registry.owner = undefined;
       registry.connections = undefined;
+      registry.whenConnected = undefined;
       registry.ready = undefined;
     }
   });

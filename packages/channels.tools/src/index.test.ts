@@ -179,6 +179,104 @@ test("a shared entry connects to the socket its command prints, says hello first
   }
 });
 
+test("a shared channel that exits for a new binary: the next tool call lands on the new channel, with no 30s wait", async () => {
+  // 2026-12-05: diazo 0.199.0 was installed, the shared channel finished its
+  // sessions' calls and exited, and a new one listened on the same socket in
+  // the same second. Every session's diazo tool calls then failed with
+  // "channel client is closed" until the 30s retry reconnected; agents gave
+  // up inside that window. Production retry timings: no test seam here.
+  const dir = mkdtempSync(join(tmpdir(), "chs-"));
+  const sock = join(dir, "channel.sock");
+  const old = await fakeSharedChannel(sock);
+  const { pi, ctx, fire, tools } = fakePi("session-xyz");
+  (ctx as { cwd: string }).cwd = dir;
+  createExtension(pi as never, {
+    env: { ...process.env },
+    loadConfig: () => ({
+      diazo: { command: process.execPath, args: [SHARED_CMD, "channel"], env: { FAKE_SOCKET: sock }, shared: true },
+    }),
+  });
+  let next: Awaited<ReturnType<typeof fakeSharedChannel>> | undefined;
+  try {
+    await fire("session_start", { reason: "startup" });
+    await old.drain();
+    next = await fakeSharedChannel(sock);
+    await new Promise((r) => setTimeout(r, 50));
+    const result = (await tools.get("shared_status")!.execute("c", {})) as { content: Array<{ text: string }> };
+    assert.deepEqual(result.content, [{ type: "text", text: "shared ok" }]);
+    assert.equal(next.connections.length, 1, "the call went to the new channel");
+  } finally {
+    await fire("session_shutdown");
+    await next?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a tool call made while a shared channel is gone waits for it to come back instead of failing on the closed client", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "chs-"));
+  const sock = join(dir, "channel.sock");
+  const old = await fakeSharedChannel(sock);
+  const { pi, ctx, fire, tools } = fakePi("session-xyz");
+  (ctx as { cwd: string }).cwd = dir;
+  createExtension(pi as never, {
+    env: { ...process.env },
+    loadConfig: () => ({
+      diazo: { command: process.execPath, args: [SHARED_CMD, "channel"], env: { FAKE_SOCKET: sock }, shared: true },
+    }),
+    retryBaseMs: 300,
+  });
+  let next: Awaited<ReturnType<typeof fakeSharedChannel>> | undefined;
+  try {
+    await fire("session_start", { reason: "startup" });
+    await old.drain();
+    // The new channel is not up yet: the immediate reconnect fails and the
+    // call is made before the next retry.
+    await new Promise((r) => setTimeout(r, 100));
+    const call = tools.get("shared_status")!.execute("c", {});
+    next = await fakeSharedChannel(sock);
+    const result = (await call) as { content: Array<{ text: string }> };
+    assert.deepEqual(result.content, [{ type: "text", text: "shared ok" }]);
+  } finally {
+    await fire("session_shutdown");
+    await next?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("after a reload (session_shutdown, then a new instance's session_start in the same process) a drained shared channel reconnects the new instance", async () => {
+  // Rules out a reload leaving the process's registry owned by the old,
+  // shut-down instance, which would make the new one a follower of closed
+  // connections.
+  const dir = mkdtempSync(join(tmpdir(), "chs-"));
+  const sock = join(dir, "channel.sock");
+  const old = await fakeSharedChannel(sock);
+  const defs = () => ({
+    diazo: { command: process.execPath, args: [SHARED_CMD, "channel"], env: { FAKE_SOCKET: sock }, shared: true },
+  });
+  const before = fakePi("session-xyz");
+  const after = fakePi("session-xyz");
+  // A short retry, so this test isolates the reload from the retry's wait.
+  createExtension(before.pi as never, { env: { ...process.env }, loadConfig: defs, retryBaseMs: 100 });
+  let next: Awaited<ReturnType<typeof fakeSharedChannel>> | undefined;
+  try {
+    await before.fire("session_start", { reason: "startup" });
+    await before.fire("session_shutdown", { reason: "reload" });
+    createExtension(after.pi as never, { env: { ...process.env }, loadConfig: defs, retryBaseMs: 100 });
+    await after.fire("session_start", { reason: "reload" });
+    assert.equal(old.connections.length, 2, "the reloaded instance opened its own connection");
+    await old.drain();
+    next = await fakeSharedChannel(sock);
+    await new Promise((r) => setTimeout(r, 400));
+    const result = (await after.tools.get("shared_status")!.execute("c", {})) as { content: Array<{ text: string }> };
+    assert.deepEqual(result.content, [{ type: "text", text: "shared ok" }]);
+  } finally {
+    await after.fire("session_shutdown");
+    await before.fire("session_shutdown");
+    await next?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an entry without shared still spawns its command over stdio", async () => {
   const dir = mkdtempSync(join(tmpdir(), "chs-"));
   const spawns = join(dir, "spawns");
