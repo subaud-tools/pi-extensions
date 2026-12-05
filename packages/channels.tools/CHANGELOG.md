@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- A `channels.json` entry may carry `"shared": true`. channels.tools then runs its command with `--shared` added, reads the unix socket path it prints, connects, sends a first line naming the session (`session`, `cwd`, `harness: "pi"`, `pid`, `tmux`, `tmux_pane`) and speaks the same MCP over the socket as over a child's stdio, wakes and reports included. A dropped connection is retried like a server that died, running `--shared` again first. An entry without the key is spawned over stdio as before.
+- A subagent session that `@tintinweb/pi-subagents` runs in the parent's pi process no longer starts its own channel servers: the first session in the process owns the connections, and a later one registers its tools on them, so its tool calls act as the parent session, and it delivers no wakes. Its end leaves the parent's connections open.
+- A server that exits or a connection that closes now fails its in-flight tool calls at once instead of after the 30-second timeout.
+
 ## 0.4.1
 
 - An event's text can no longer end the `<channel>` block early: the `<` of any `</channel` in it (any case) is written `&lt;`. Nothing else in the text changes.

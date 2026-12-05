@@ -6,6 +6,10 @@ export type ChannelServerDef = {
   args?: string[];
   env?: Record<string, string>;
   cwd?: string;
+  // Connect to the tool's one shared channel instead of keeping a child per
+  // session: run `command args... --shared`, which prints a unix socket's
+  // path, and speak MCP over that socket after a hello naming the session.
+  shared?: boolean;
 };
 
 function readServers(path: string): Record<string, ChannelServerDef> {
@@ -33,7 +37,8 @@ function readServers(path: string): Record<string, ChannelServerDef> {
     const def = value as Partial<ChannelServerDef>;
     if (typeof def.command !== "string" || def.command === "") continue;
     out[name] = { command: def.command, ...(def.args ? { args: def.args } : {}),
-      ...(def.env ? { env: def.env } : {}), ...(def.cwd ? { cwd: def.cwd } : {}) };
+      ...(def.env ? { env: def.env } : {}), ...(def.cwd ? { cwd: def.cwd } : {}),
+      ...(def.shared === true ? { shared: true } : {}) };
   }
   return out;
 }

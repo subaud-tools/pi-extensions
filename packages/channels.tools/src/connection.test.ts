@@ -199,11 +199,11 @@ test("connections() is ordered by configured server order, not handshake complet
 test("a live stream error is logged rather than silently swallowed (F3)", async () => {
   const { mgr, logs } = manager();
   const conns = await mgr.connectAll({ fake: { command: process.execPath, args: [FAKE] } });
-  const entry = (mgr as unknown as { live: Map<string, { child: { stdout: NodeJS.ReadableStream } }> }).live.get(
+  const entry = (mgr as unknown as { live: Map<string, { transport: { stdout: NodeJS.ReadableStream } }> }).live.get(
     "fake",
   );
   assert.ok(entry, "fake must be live");
-  entry!.child.stdout.emit("error", new Error("EPIPE synthetic"));
+  entry!.transport.stdout.emit("error", new Error("EPIPE synthetic"));
   assert.ok(
     logs.some((l) => /stdout error/i.test(l) && /EPIPE synthetic/.test(l)),
     `expected a logged stdout error, got: ${logs.join(" | ")}`,

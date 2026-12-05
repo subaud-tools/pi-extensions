@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { createConnection } from "node:net";
+import type { Socket } from "node:net";
+import type { Readable, Writable } from "node:stream";
 import { JsonRpcClient } from "./client.ts";
 import type { ChannelServerDef } from "./config.ts";
 import type { ChannelEvent } from "./envelope.ts";
@@ -29,6 +32,14 @@ const RETRY_MAX_MS = 5 * 60_000;
 // process open, but here that would let Node exit before the SIGKILL is
 // delivered, orphaning the very child this timer exists to kill.
 const KILL_GRACE_MS = 300;
+// How long `<tool> channel --shared` may take to print its socket path. The
+// command itself waits a bounded time for a new shared channel to answer, so
+// this only catches a command that hangs.
+const SHARED_START_MS = 30_000;
+// After `--shared` exits, how long to wait for its stdout to close. A shared
+// channel started in the background that kept the pipe would otherwise hold
+// it open for its whole life.
+const SHARED_DRAIN_MS = 1_000;
 
 // Tracks children currently mid-kill so two killChild() calls landing in the
 // same tick (e.g. conn.close() followed by closeAll() sweeping `pending`)
@@ -52,6 +63,49 @@ function killChild(child: ChildProcess): void {
     killing.delete(child);
   });
 }
+
+// What a connection's MCP runs over: a stdio child's pipes, or the socket of a
+// shared channel. One JSON-RPC client and one handshake serve both.
+type Transport = {
+  stdin: Writable;
+  stdout: Readable;
+  stderr?: Readable;
+  // Fires once when the channel ends, with how: the child exited, or the
+  // shared channel closed the connection.
+  onEnd(cb: (how: string) => void): void;
+  close(): void;
+};
+
+function childTransport(child: ChildProcess): Transport {
+  return {
+    stdin: child.stdin!,
+    stdout: child.stdout!,
+    ...(child.stderr ? { stderr: child.stderr } : {}),
+    onEnd: (cb) => { child.once("exit", (code) => cb(`exited (code ${code ?? "null"})`)); },
+    close: () => killChild(child),
+  };
+}
+
+function socketTransport(socket: Socket): Transport {
+  return {
+    stdin: socket,
+    stdout: socket,
+    onEnd: (cb) => { socket.once("close", () => cb("connection closed")); },
+    close: () => { socket.destroy(); },
+  };
+}
+
+// The first line on a shared channel's socket: who this session is. The
+// shared channel serves every session from one process, so it learns here the
+// identity a stdio child reads from its own environment and folder.
+export type Hello = {
+  session: string;
+  cwd: string;
+  harness: "pi";
+  pid: number;
+  tmux: string;
+  tmux_pane: string;
+};
 
 export type McpToolDef = {
   name: string;
@@ -91,11 +145,11 @@ type ManagerOpts = {
 };
 
 export class ConnectionManager {
-  private live = new Map<string, { conn: Connection; child: ChildProcess }>();
-  // Children that have spawned and are mid-handshake, not yet in `live`.
-  // closeAll() must kill these directly — they are otherwise invisible to it,
+  private live = new Map<string, { conn: Connection; transport: Transport }>();
+  // Transports (children or sockets) mid-handshake, not yet in `live`.
+  // closeAll() must close these directly — they are otherwise invisible to it,
   // which is how a hung handshake used to survive closeAll() as an orphan.
-  private pending = new Set<ChildProcess>();
+  private pending = new Set<Transport>();
   private retries = new Map<string, { attempts: number; timer?: NodeJS.Timeout }>();
   private defs: Record<string, ChannelServerDef> = {};
 
@@ -104,6 +158,8 @@ export class ConnectionManager {
   // — so a retry after something else changed the environment still names the
   // session that configured it. Never read from process.env.
   private sessionId: string | undefined;
+  // The session's folder, sent in a shared channel's hello. Set with sessionId.
+  private cwd: string | undefined;
 
   // Bumped by closeAll(). Every connectOne()/retry call captures the
   // generation it started with; if the generation has moved on by the time
@@ -151,8 +207,8 @@ export class ConnectionManager {
   // synchronously, before control ever returns to the caller, so that a
   // second connectAll() called back-to-back (no await in between) sees the
   // link this call just made rather than the pre-call queue tail.
-  connectAll(defs: Record<string, ChannelServerDef>, sessionId?: string): Promise<Connection[]> {
-    const run = this.queue.then(() => this.runConnectAll(defs, sessionId));
+  connectAll(defs: Record<string, ChannelServerDef>, sessionId?: string, cwd?: string): Promise<Connection[]> {
+    const run = this.queue.then(() => this.runConnectAll(defs, sessionId, cwd));
     this.queue = run.then(
       () => undefined,
       () => undefined,
@@ -160,10 +216,15 @@ export class ConnectionManager {
     return run;
   }
 
-  private async runConnectAll(defs: Record<string, ChannelServerDef>, sessionId: string | undefined): Promise<Connection[]> {
+  private async runConnectAll(
+    defs: Record<string, ChannelServerDef>,
+    sessionId: string | undefined,
+    cwd: string | undefined,
+  ): Promise<Connection[]> {
     await this.closeAll();
     this.defs = defs;
     this.sessionId = sessionId;
+    this.cwd = cwd;
     const gen = this.generation;
     const results = await Promise.all(
       Object.entries(defs).map(([name, def]) => this.connectOne(name, def, gen)),
@@ -174,6 +235,23 @@ export class ConnectionManager {
   }
 
   private async connectOne(name: string, def: ChannelServerDef, gen: number): Promise<Connection | undefined> {
+    const transport = def.shared ? await this.openShared(name, def, gen) : await this.openChild(name, def, gen);
+    if (!transport) return undefined;
+    if (gen !== this.generation) {
+      // closeAll() ran while we were starting the child or the connection.
+      transport.close();
+      return undefined;
+    }
+
+    this.pending.add(transport);
+    try {
+      return await this.handshake(name, gen, transport);
+    } finally {
+      this.pending.delete(transport);
+    }
+  }
+
+  private async openChild(name: string, def: ChannelServerDef, gen: number): Promise<Transport | undefined> {
     let child: ChildProcess;
     try {
       child = spawn(def.command, def.args ?? [], {
@@ -215,26 +293,117 @@ export class ConnectionManager {
       this.scheduleRetry(name, gen);
       return undefined;
     }
-    if (gen !== this.generation) {
-      // closeAll() ran while we were waiting on the spawn/error gate.
-      killChild(child);
+    return childTransport(child);
+  }
+
+  // A shared entry: run `command args... --shared`, which starts the tool's
+  // shared channel if none answers and prints its socket's path; connect; and
+  // say hello. Every failure here is retried like a child that failed to
+  // start, so a retry runs `--shared` again and picks up a new release.
+  private async openShared(name: string, def: ChannelServerDef, gen: number): Promise<Transport | undefined> {
+    let path: string;
+    try {
+      path = await this.runShared(def);
+    } catch (error) {
+      this.opts.log(`channel ${name}: ${def.command} --shared failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.scheduleRetry(name, gen);
+      return undefined;
+    }
+    if (gen !== this.generation) return undefined;
+
+    const socket = createConnection(path);
+    const connected = await new Promise<boolean>((resolve) => {
+      const onConnect = () => { cleanup(); resolve(true); };
+      const onError = (err: Error) => {
+        cleanup();
+        this.opts.log(`channel ${name}: connecting to ${path} failed: ${err.message}`);
+        resolve(false);
+      };
+      const cleanup = () => {
+        socket.removeListener("connect", onConnect);
+        socket.removeListener("error", onError);
+      };
+      socket.once("connect", onConnect);
+      socket.once("error", onError);
+    });
+    if (!connected) {
+      socket.destroy();
+      this.scheduleRetry(name, gen);
       return undefined;
     }
 
-    this.pending.add(child);
-    try {
-      return await this.handshake(name, def, gen, child);
-    } finally {
-      this.pending.delete(child);
-    }
+    const env = this.opts.env ?? process.env;
+    const hello: Hello = {
+      session: this.sessionId ?? "",
+      cwd: this.cwd ?? process.cwd(),
+      harness: "pi",
+      pid: process.pid,
+      tmux: env.TMUX ?? "",
+      tmux_pane: env.TMUX_PANE ?? "",
+    };
+    socket.write(JSON.stringify(hello) + "\n");
+    return socketTransport(socket);
   }
 
-  private async handshake(
-    name: string,
-    def: ChannelServerDef,
-    gen: number,
-    child: ChildProcess,
-  ): Promise<Connection | undefined> {
+  // Runs `<command> <args...> --shared` with the environment a stdio child
+  // gets and resolves with the first line it prints: the socket's path.
+  private runShared(def: ChannelServerDef): Promise<string> {
+    return new Promise((resolve, reject) => {
+      let child: ChildProcess;
+      try {
+        child = spawn(def.command, [...(def.args ?? []), "--shared"], {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: spawnEnv(this.opts.env ?? process.env, this.sessionId, def.env),
+          ...(def.cwd ? { cwd: def.cwd } : {}),
+        });
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
+      let out = "";
+      let err = "";
+      let settled = false;
+      let exitCode: number | null = null;
+      const timers: NodeJS.Timeout[] = [];
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        for (const t of timers) clearTimeout(t);
+        fn();
+      };
+      const settle = () => finish(() => {
+        if (exitCode !== 0) {
+          const detail = err.trim();
+          reject(new Error(`exited (code ${exitCode ?? "null"})${detail ? `: ${detail}` : ""}`));
+          return;
+        }
+        const path = out.split("\n")[0]?.trim() ?? "";
+        if (path === "") reject(new Error("printed no socket path"));
+        else resolve(path);
+      });
+      child.stdout?.on("data", (chunk: Buffer) => { out += chunk.toString("utf-8"); });
+      child.stderr?.on("data", (chunk: Buffer) => { err += chunk.toString("utf-8"); });
+      const overall = setTimeout(() => finish(() => {
+        killChild(child);
+        reject(new Error(`printed no socket path within ${SHARED_START_MS / 1000}s`));
+      }), SHARED_START_MS);
+      if (typeof overall.unref === "function") overall.unref();
+      timers.push(overall);
+      child.once("error", (error) => finish(() => reject(error)));
+      child.once("exit", (code) => {
+        exitCode = code;
+        const drain = setTimeout(settle, SHARED_DRAIN_MS);
+        if (typeof drain.unref === "function") drain.unref();
+        timers.push(drain);
+      });
+      child.once("close", (code) => {
+        exitCode = code;
+        settle();
+      });
+    });
+  }
+
+  private async handshake(name: string, gen: number, transport: Transport): Promise<Connection | undefined> {
     // If the child's own pipe is already broken (it died before we got here,
     // or dies mid-write), a write must not surface as an unhandled 'error'
     // event and crash the process — the exit handler below is what reports
@@ -244,15 +413,19 @@ export class ConnectionManager {
     // stops delivery with no 'exit' event, so no retry is scheduled and
     // publishStatus() keeps reporting healthy: mail is then lost silently
     // and indefinitely with zero evidence.
-    child.stdin?.on("error", (err) => this.opts.log(`channel ${name}: stdin error: ${String(err)}`));
-    child.stdout?.on("error", (err) => this.opts.log(`channel ${name}: stdout error: ${String(err)}`));
+    if ((transport.stdin as unknown) === transport.stdout) {
+      transport.stdin.on("error", (err) => this.opts.log(`channel ${name}: socket error: ${String(err)}`));
+    } else {
+      transport.stdin.on("error", (err) => this.opts.log(`channel ${name}: stdin error: ${String(err)}`));
+      transport.stdout.on("error", (err) => this.opts.log(`channel ${name}: stdout error: ${String(err)}`));
+    }
 
-    child.stderr?.on("data", (chunk: Buffer) => {
+    transport.stderr?.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf-8").trim();
       if (text !== "") this.opts.log(`channel ${name} stderr: ${text}`);
     });
 
-    const client = new JsonRpcClient({ stdin: child.stdin!, stdout: child.stdout! });
+    const client = new JsonRpcClient({ stdin: transport.stdin, stdout: transport.stdout });
 
     // Registered BEFORE the handshake requests: a child that dies mid-
     // handshake must not fire 'exit' into a void (a listener installed only
@@ -261,17 +434,18 @@ export class ConnectionManager {
     // the client here makes the in-flight request reject immediately
     // instead of waiting out JsonRpcClient's 30s timeout.
     let handshakeDone = false;
-    child.once("exit", (code) => {
+    transport.onEnd((how) => {
       const entry = this.live.get(name);
-      if (entry && entry.child === child) {
+      if (entry && entry.transport === transport) {
         this.live.delete(name);
-        this.opts.log(`channel ${name}: exited (code ${code ?? "null"})`);
+        client.close();
+        this.opts.log(`channel ${name}: ${how}`);
         this.publishStatus();
         this.scheduleRetry(name, gen);
         return;
       }
       if (!handshakeDone) {
-        this.opts.log(`channel ${name}: exited during handshake (code ${code ?? "null"})`);
+        this.opts.log(`channel ${name}: ${how} during handshake`);
         client.close();
       }
     });
@@ -287,7 +461,7 @@ export class ConnectionManager {
       this.opts.log(`channel ${name}: initialize failed: ${String(error)}`);
       handshakeDone = true;
       client.close();
-      killChild(child);
+      transport.close();
       this.scheduleRetry(name, gen);
       return undefined;
     }
@@ -295,7 +469,7 @@ export class ConnectionManager {
     if (gen !== this.generation) {
       handshakeDone = true;
       client.close();
-      killChild(child);
+      transport.close();
       return undefined;
     }
 
@@ -304,7 +478,7 @@ export class ConnectionManager {
       this.opts.log(`channel ${name}: rejected — no ${CHANNEL_CAPABILITY} capability declared`);
       handshakeDone = true;
       client.close();
-      killChild(child);
+      transport.close();
       // Permanent incompatibility, not a transient fault: never retried.
       return undefined;
     }
@@ -323,7 +497,7 @@ export class ConnectionManager {
 
     if (gen !== this.generation) {
       client.close();
-      killChild(child);
+      transport.close();
       return undefined;
     }
 
@@ -344,10 +518,10 @@ export class ConnectionManager {
       client,
       ...(typeof result.instructions === "string" ? { instructions: result.instructions } : {}),
       tools,
-      close: () => { client.close(); killChild(child); },
+      close: () => { client.close(); transport.close(); },
     };
 
-    this.live.set(name, { conn, child });
+    this.live.set(name, { conn, transport });
     this.retries.delete(name);
     return conn;
   }
@@ -416,10 +590,11 @@ export class ConnectionManager {
     this.live.clear();
     // Kill anything still mid-handshake too — otherwise a hung handshake
     // outlives closeAll() as an orphan process.
-    for (const child of this.pending) killChild(child);
+    for (const transport of this.pending) transport.close();
     this.pending.clear();
     this.defs = {};
     this.sessionId = undefined;
+    this.cwd = undefined;
     this.opts.onStatus("");
   }
 }

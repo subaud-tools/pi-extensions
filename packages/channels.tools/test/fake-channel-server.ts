@@ -18,6 +18,11 @@
 //   FAKE_PUSH_REPORT=tok  → the pushed notification carries meta.report=tok
 //   FAKE_RECORD_REPORTS=1 → tools/call answers "reports:<json>", the params of
 //                            every notifications/channels/report received
+//   FAKE_SPAWN_LOG=file   → append one line per process start, so a test can
+//                            count how many servers were spawned
+import { appendFileSync } from "node:fs";
+
+if (process.env.FAKE_SPAWN_LOG) appendFileSync(process.env.FAKE_SPAWN_LOG, `${process.pid}\n`);
 if (process.env.FAKE_IGNORE_SIGTERM) {
   process.on("SIGTERM", () => {});
   process.stderr.write(`PID:${process.pid}\n`);

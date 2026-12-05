@@ -19,8 +19,49 @@ type Deps = {
   retryMaxMs?: number;
 };
 
+// One pi process runs a parent session and, with @tintinweb/pi-subagents,
+// every subagent as a session of its own in the same process, each loading a
+// fresh instance of this extension (and, through jiti, maybe a fresh copy of
+// this module). The process's connections are kept here, on globalThis, owned
+// by the instance whose session started first. A later session_start while an
+// owner holds it is a child's: that instance opens nothing, registers its
+// tools on the owner's connections (its calls act as the parent session) and
+// never delivers wakes. pi ends a session (session_shutdown) before it starts
+// the next one on reload, /new, /resume and /fork, so the owner releases the
+// registry first and the replacing instance takes it.
+type Registry = {
+  owner?: object;
+  connections?: () => Connection[];
+  // Settles once the owner's session_start has connected and registered.
+  ready?: Promise<void>;
+  // Child instances, re-registering their tools when the owner's connection
+  // set changes (a retry reconnect).
+  followers: Set<(connections: Connection[]) => void>;
+};
+const REGISTRY_KEY = Symbol.for("channels.tools/registry");
+function processRegistry(): Registry {
+  const g = globalThis as { [REGISTRY_KEY]?: Registry };
+  g[REGISTRY_KEY] ??= { followers: new Set() };
+  return g[REGISTRY_KEY];
+}
+
 export function createExtension(pi: any, deps: Deps = {}): void {
   const loadConfig = deps.loadConfig ?? ((cwd: string) => loadChannelConfig({ home: homedir(), cwd }));
+  const registry = processRegistry();
+  const self = {};
+  // Set at session_start: whether this instance owns the process's
+  // connections or follows the owner's.
+  let following = false;
+  const follow = (connections: Connection[]) => {
+    try {
+      registerTools(connections);
+    } catch (error) {
+      log(`re-registering tools on the parent session's connections failed: ${String(error)}`);
+    }
+  };
+  // The connections this instance's tools and instructions use.
+  const liveConnections = (): Connection[] =>
+    following ? (registry.connections?.() ?? []) : manager.connections();
 
   const manager = new ConnectionManager({
     onEvent: (event) => {
@@ -43,6 +84,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
         log(`re-registering tools after a retry reconnect failed: ${String(error)}`);
       }
       reportActivity(connections);
+      for (const f of registry.followers) f(connections);
     },
     ...(deps.retryBaseMs !== undefined ? { retryBaseMs: deps.retryBaseMs } : {}),
     ...(deps.retryMaxMs !== undefined ? { retryMaxMs: deps.retryMaxMs } : {}),
@@ -255,9 +297,12 @@ export function createExtension(pi: any, deps: Deps = {}): void {
           // isError: true on the reported result); returning any
           // error-shaped value — nested or not — is inert and the agent
           // reads it as a clean success.
+          // The connection live now, by name: a child instance's tools keep
+          // working across the owner's reconnects and session replacements.
+          const target = liveConnections().find((c) => c.name === entry.server) ?? conn;
           let result: unknown;
           try {
-            result = await conn.client.request(
+            result = await target.client.request(
               "tools/call",
               { name: entry.original, arguments: params ?? {} },
               undefined,
@@ -300,10 +345,27 @@ export function createExtension(pi: any, deps: Deps = {}): void {
       // AGENT_SESSION_ID at their own startup to scope what they attach to.
       // The same id scopes this instance's pi.events announcements.
       sessionId = ctx.sessionManager?.getSessionId?.();
-      announcePending();
 
-      const defs = loadConfig(ctx.cwd ?? process.cwd());
-      await manager.connectAll(defs, sessionId);
+      if (registry.owner !== undefined && registry.owner !== self) {
+        // A child session (see Registry): use the owner's connections.
+        following = true;
+        registry.followers.add(follow);
+        await registry.ready;
+        registerTools(registry.connections?.() ?? []);
+        return;
+      }
+      following = false;
+      registry.owner = self;
+      registry.connections = () => manager.connections();
+      let markReady!: () => void;
+      registry.ready = new Promise<void>((resolve) => { markReady = resolve; });
+      try {
+        announcePending();
+        const cwd = ctx.cwd ?? process.cwd();
+        await manager.connectAll(loadConfig(cwd), sessionId, cwd);
+      } finally {
+        markReady();
+      }
       // manager.connections(), NOT the array connectAll returned: a retry that
       // reconnected while a sibling was still handshaking has already
       // registered its tools via onConnected, and connectAll's array cannot
@@ -324,8 +386,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
   });
 
   pi.on("before_agent_start", async (event: { systemPrompt?: string }) => {
-    const blocks = manager
-      .connections()
+    const blocks = liveConnections()
       .filter((c) => typeof c.instructions === "string" && c.instructions !== "")
       .map((c) => `<channel-instructions source="${c.name}">\n${c.instructions}\n</channel-instructions>`);
     if (blocks.length === 0) return undefined;
@@ -364,7 +425,20 @@ export function createExtension(pi: any, deps: Deps = {}): void {
     announcePending();
     activity.turnSettled();
   });
-  pi.on("session_shutdown", async () => { await manager.closeAll(); });
+  pi.on("session_shutdown", async () => {
+    if (following) {
+      // A child's end leaves the owner's connections as they are.
+      registry.followers.delete(follow);
+      following = false;
+      return;
+    }
+    await manager.closeAll();
+    if (registry.owner === self) {
+      registry.owner = undefined;
+      registry.connections = undefined;
+      registry.ready = undefined;
+    }
+  });
 }
 
 export default function (pi: any): void {

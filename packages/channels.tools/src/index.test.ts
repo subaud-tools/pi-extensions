@@ -2,11 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createExtension } from "./index.ts";
+import { loadChannelConfig } from "./config.ts";
+import { fakeSharedChannel } from "../test/fake-shared-channel.ts";
 
 const FAKE = join(import.meta.dirname, "..", "test", "fake-channel-server.ts");
 const FLAKY = join(import.meta.dirname, "..", "test", "flaky-channel-server.ts");
+const SHARED_CMD = join(import.meta.dirname, "..", "test", "fake-shared-command.ts");
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -95,30 +98,108 @@ test("a server spawned at session_start is handed this session's id", async () =
   await fire("session_shutdown");
 });
 
-test("two extension instances in one process each hand out only their own id (the in-process subagent shape)", async () => {
-  // pi-subagents loads a fresh instance of every extension for a child
-  // session inside the parent's process. Both instances share process.env;
-  // neither may learn the other's id through it.
-  const shared: NodeJS.ProcessEnv = { ...process.env };
-  delete shared.AGENT_SESSION_ID;
+test("a child session in the same process uses the parent's connections and opens none of its own", async () => {
+  // pi-subagents runs a subagent as a session inside the parent's process
+  // and loads a fresh instance of every extension for it. That instance must
+  // not spawn a second server or open a second socket: it registers its
+  // tools on the parent's connections, so its calls act as the parent, and it
+  // never delivers wakes.
+  const dir = mkdtempSync(join(tmpdir(), "chs-"));
+  const fake = await fakeSharedChannel(join(dir, "channel.sock"));
+  const spawns = join(dir, "spawns");
+  const runs = join(dir, "runs");
+  writeFileSync(spawns, "");
+  writeFileSync(runs, "");
   const parent = fakePi("parent-session");
   const child = fakePi("child-session");
-  const defs = () => ({ fake: { command: process.execPath, args: [FAKE], env: { FAKE_ECHO_IDENTITY: "1" } } });
-  createExtension(parent.pi as never, { env: shared, loadConfig: defs });
-  createExtension(child.pi as never, { env: shared, loadConfig: defs });
-  await parent.fire("session_start", { reason: "startup" });
-  await child.fire("session_start", { reason: "startup" });
-  await new Promise((r) => setTimeout(r, 300));
-  const parentTool = parent.tools.get("fake_status");
-  const childTool = child.tools.get("fake_status");
-  assert.ok(parentTool && childTool);
-  const p = (await parentTool!.execute("c", {})) as { content: Array<{ text: string }> };
-  const c = (await childTool!.execute("c", {})) as { content: Array<{ text: string }> };
-  assert.equal(p.content[0].text, "identity:parent-session");
-  assert.equal(c.content[0].text, "identity:child-session");
-  assert.equal(shared.AGENT_SESSION_ID, undefined, "the shared environment stays clean");
-  await parent.fire("session_shutdown");
-  await child.fire("session_shutdown");
+  const defs = () => ({
+    stdio: { command: process.execPath, args: [FAKE], env: { FAKE_ECHO_IDENTITY: "1", FAKE_SPAWN_LOG: spawns } },
+    shared: { command: process.execPath, args: [SHARED_CMD, "channel"], env: { FAKE_SOCKET: fake.path, FAKE_SHARED_RUNS: runs }, shared: true },
+  });
+  createExtension(parent.pi as never, { env: { ...process.env }, loadConfig: defs });
+  createExtension(child.pi as never, { env: { ...process.env }, loadConfig: defs });
+  try {
+    await parent.fire("session_start", { reason: "startup" });
+    await child.fire("session_start", { reason: "startup" });
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(readFileSync(spawns, "utf-8").trim().split("\n").length, 1, "one stdio server for the process");
+    assert.equal(readFileSync(runs, "utf-8").trim().split("\n").length, 1, "one --shared run for the process");
+    assert.equal(fake.connections.length, 1, "one socket connection for the process");
+    const childTool = child.tools.get("fake_status");
+    assert.ok(childTool && child.tools.has("shared_status"), `child registered: ${child.registered.join(", ")}`);
+    const c = (await childTool!.execute("c", {})) as { content: Array<{ text: string }> };
+    assert.equal(c.content[0].text, "identity:parent-session", "the child's call acts as the parent session");
+    assert.equal(parent.sent.length, 1, "the parent is woken by the shared channel's notification");
+    assert.equal(child.sent.length, 0, "the child never delivers wakes");
+    await child.fire("session_shutdown");
+    const p = (await parent.tools.get("fake_status")!.execute("p", {})) as { content: Array<{ text: string }> };
+    assert.equal(p.content[0].text, "identity:parent-session", "the child's shutdown leaves the parent's connections open");
+  } finally {
+    await child.fire("session_shutdown");
+    await parent.fire("session_shutdown");
+    await fake.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a shared entry connects to the socket its command prints, says hello first, then gets tools and a notification", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "chs-"));
+  const fake = await fakeSharedChannel(join(dir, "channel.sock"));
+  const home = join(dir, "home");
+  mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+  writeFileSync(join(home, ".pi", "agent", "channels.json"), JSON.stringify({ channelServers: {
+    diazo: { command: process.execPath, args: [SHARED_CMD, "channel"], env: { FAKE_SOCKET: fake.path }, shared: true },
+  } }));
+  const { pi, ctx, fire, tools, sent, customs } = fakePi("session-xyz");
+  (ctx as { cwd: string }).cwd = dir;
+  createExtension(pi as never, {
+    env: { ...process.env, TMUX: "/tmp/tmux-1/default,1,0", TMUX_PANE: "%7" },
+    loadConfig: (cwd) => loadChannelConfig({ home, cwd }),
+  });
+  try {
+    await fire("session_start", { reason: "startup" });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(fake.connections.length, 1);
+    const [hello, first] = fake.connections[0].lines;
+    assert.deepEqual(hello, {
+      session: "session-xyz", cwd: dir, harness: "pi", pid: process.pid,
+      tmux: "/tmp/tmux-1/default,1,0", tmux_pane: "%7",
+    });
+    assert.equal(first.method, "initialize", "MCP starts after the hello");
+    const tool = tools.get("shared_status");
+    assert.ok(tool, "the shared channel's tool is registered");
+    const result = (await tool!.execute("c", {})) as { content: Array<{ text: string }> };
+    assert.deepEqual(result.content, [{ type: "text", text: "shared ok" }]);
+    assert.equal(sent.length, 1, "the shared channel's notification wakes the session");
+    assert.match((customs[0].msg as { content: string }).content, /<channel source="diazo"/);
+  } finally {
+    await fire("session_shutdown");
+    await fake.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an entry without shared still spawns its command over stdio", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "chs-"));
+  const spawns = join(dir, "spawns");
+  writeFileSync(spawns, "");
+  const home = join(dir, "home");
+  mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+  writeFileSync(join(home, ".pi", "agent", "channels.json"), JSON.stringify({ channelServers: {
+    plain: { command: process.execPath, args: [FAKE], env: { FAKE_SPAWN_LOG: spawns } },
+  } }));
+  const { pi, fire, tools } = fakePi();
+  createExtension(pi as never, { env: { ...process.env }, loadConfig: (cwd) => loadChannelConfig({ home, cwd }) });
+  try {
+    await fire("session_start", { reason: "startup" });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(readFileSync(spawns, "utf-8").trim().split("\n").length, 1, "its command was spawned");
+    const result = (await tools.get("fake_status")!.execute("c", {})) as { content: Array<{ text: string }> };
+    assert.deepEqual(result.content, [{ type: "text", text: "fake ok" }]);
+  } finally {
+    await fire("session_shutdown");
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("an inbound event delivers a hidden envelope plus a visible summary line", async () => {
