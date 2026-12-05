@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- A shared channel that exits for a new binary no longer leaves sessions without it for 30 seconds. A shared channel that closes a live connection is reconnected at once, running `--shared` again, which starts the new channel; after one such reconnect per 30 seconds, a channel that keeps closing connections waits out the backoff as before.
+- A tool call to a channel that is not connected waits up to 10 seconds for it to reconnect instead of failing at once with `channel client is closed`; if it does not come back, the call fails saying the channel is reconnecting.
+
 ## 0.5.0
 
 - A `channels.json` entry may carry `"shared": true`. channels.tools then runs its command with `--shared` added, reads the unix socket path it prints, connects, sends a first line naming the session (`session`, `cwd`, `harness: "pi"`, `pid`, `tmux`, `tmux_pane`) and speaks the same MCP over the socket as over a child's stdio, wakes and reports included. A dropped connection is retried like a server that died, running `--shared` again first. An entry without the key is spawned over stdio as before.

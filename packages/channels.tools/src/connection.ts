@@ -74,6 +74,10 @@ type Transport = {
   // shared channel closed the connection.
   onEnd(cb: (how: string) => void): void;
   close(): void;
+  // A shared channel's socket. A shared channel that closes a live
+  // connection is exiting for a new binary, and the next `--shared` run
+  // starts its replacement, so the connection is made again at once.
+  shared?: boolean;
 };
 
 function childTransport(child: ChildProcess): Transport {
@@ -92,6 +96,7 @@ function socketTransport(socket: Socket): Transport {
     stdout: socket,
     onEnd: (cb) => { socket.once("close", () => cb("connection closed")); },
     close: () => { socket.destroy(); },
+    shared: true,
   };
 }
 
@@ -151,6 +156,12 @@ export class ConnectionManager {
   // which is how a hung handshake used to survive closeAll() as an orphan.
   private pending = new Set<Transport>();
   private retries = new Map<string, { attempts: number; timer?: NodeJS.Timeout }>();
+  // When each shared channel was last reconnected at once after closing a
+  // live connection. At most one immediate reconnect per retry base, so a
+  // shared channel that keeps closing connections falls back to the backoff.
+  private reconnectedAt = new Map<string, number>();
+  // Tool calls waiting for a channel that is not live to connect again.
+  private waiters = new Map<string, Set<(conn: Connection | undefined) => void>>();
   private defs: Record<string, ChannelServerDef> = {};
 
   // The session every server of the current generation is spawned for. Set by
@@ -445,7 +456,10 @@ export class ConnectionManager {
         client.close();
         this.opts.log(`channel ${name}: ${how}`);
         this.publishStatus();
-        this.scheduleRetry(name, gen);
+        const last = this.reconnectedAt.get(name);
+        const now = transport.shared === true && (last === undefined || Date.now() - last >= this.retryBaseMs);
+        if (now) this.reconnectedAt.set(name, Date.now());
+        this.scheduleRetry(name, gen, now);
         return;
       }
       if (!handshakeDone) {
@@ -535,17 +549,47 @@ export class ConnectionManager {
 
     this.live.set(name, { conn, transport });
     this.retries.delete(name);
+    const waiting = this.waiters.get(name);
+    this.waiters.delete(name);
+    for (const resolve of waiting ?? []) resolve(conn);
     return conn;
   }
 
-  private scheduleRetry(name: string, gen: number): void {
+  // The live connection named `name`, or the one a reconnect makes within
+  // timeoutMs; undefined when none comes, the signal aborts, or closeAll runs.
+  // A tool call waits here rather than failing on the closed client of a
+  // channel that is reconnecting.
+  whenConnected(name: string, timeoutMs: number, signal?: AbortSignal): Promise<Connection | undefined> {
+    const entry = this.live.get(name);
+    if (entry) return Promise.resolve(entry.conn);
+    if (!this.defs[name] || signal?.aborted) return Promise.resolve(undefined);
+    return new Promise((resolve) => {
+      const waiting = this.waiters.get(name) ?? new Set();
+      this.waiters.set(name, waiting);
+      const done = (conn: Connection | undefined) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        waiting.delete(done);
+        resolve(conn);
+      };
+      const onAbort = () => done(undefined);
+      const timer = setTimeout(() => done(undefined), timeoutMs);
+      if (typeof timer.unref === "function") timer.unref();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      waiting.add(done);
+    });
+  }
+
+  private scheduleRetry(name: string, gen: number, now = false): void {
     if (gen !== this.generation) return;
     const def = this.defs[name];
     if (!def) return;
     const state = this.retries.get(name) ?? { attempts: 0 };
-    state.attempts += 1;
-    const delay = Math.min(this.retryBaseMs * 2 ** (state.attempts - 1), this.retryMaxMs);
-    this.opts.log(`channel ${name}: retrying in ${Math.round(delay / 1000)}s (attempt ${state.attempts})`);
+    if (!now) state.attempts += 1;
+    const delay = now ? 0 : Math.min(this.retryBaseMs * 2 ** (state.attempts - 1), this.retryMaxMs);
+    this.opts.log(now
+      ? `channel ${name}: reconnecting now`
+      : `channel ${name}: retrying in ${Math.round(delay / 1000)}s (attempt ${state.attempts})`);
     const timer = setTimeout(() => {
       if (gen !== this.generation) return;
       this.connectOne(name, def, gen)
@@ -598,6 +642,10 @@ export class ConnectionManager {
     this.generation++;
     for (const [, state] of this.retries) if (state.timer) clearTimeout(state.timer);
     this.retries.clear();
+    this.reconnectedAt.clear();
+    const waiting = [...this.waiters.values()].flatMap((set) => [...set]);
+    this.waiters.clear();
+    for (const resolve of waiting) resolve(undefined);
     for (const [, entry] of this.live) entry.conn.close();
     this.live.clear();
     // Kill anything still mid-handshake too — otherwise a hung handshake
