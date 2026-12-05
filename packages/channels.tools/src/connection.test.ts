@@ -4,10 +4,12 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { ConnectionManager } from "./connection.ts";
+import { fakeSharedChannel } from "../test/fake-shared-channel.ts";
 import type { ChannelEvent } from "./envelope.ts";
 
 const FAKE = join(import.meta.dirname, "..", "test", "fake-channel-server.ts");
 const FLAKY = join(import.meta.dirname, "..", "test", "flaky-channel-server.ts");
+const SHARED_CMD = join(import.meta.dirname, "..", "test", "fake-shared-command.ts");
 
 async function identityOf(conn: { client: { request(m: string, p: unknown): Promise<unknown> } }): Promise<string> {
   const result = (await conn.client.request("tools/call", { name: "fake_status", arguments: {} })) as {
@@ -199,11 +201,11 @@ test("connections() is ordered by configured server order, not handshake complet
 test("a live stream error is logged rather than silently swallowed (F3)", async () => {
   const { mgr, logs } = manager();
   const conns = await mgr.connectAll({ fake: { command: process.execPath, args: [FAKE] } });
-  const entry = (mgr as unknown as { live: Map<string, { child: { stdout: NodeJS.ReadableStream } }> }).live.get(
+  const entry = (mgr as unknown as { live: Map<string, { transport: { stdout: NodeJS.ReadableStream } }> }).live.get(
     "fake",
   );
   assert.ok(entry, "fake must be live");
-  entry!.child.stdout.emit("error", new Error("EPIPE synthetic"));
+  entry!.transport.stdout.emit("error", new Error("EPIPE synthetic"));
   assert.ok(
     logs.some((l) => /stdout error/i.test(l) && /EPIPE synthetic/.test(l)),
     `expected a logged stdout error, got: ${logs.join(" | ")}`,
@@ -409,4 +411,27 @@ test("report sends notifications/channels/report to the named server only", asyn
   assert.equal(await text("other"), "reports:[]");
   assert.ok(logs.some((l) => /nobody/.test(l)), `a report to a server that is not live is logged, got: ${logs.join(" | ")}`);
   await mgr.closeAll();
+});
+
+test("a shared channel that closes the connection during tools/list is not taken as live, and is reconnected with its tools", async () => {
+  // A shared channel exiting for a new binary can close a connection between
+  // initialize and the tools/list answer. That connection must not go live
+  // with no tools and no retry: it goes through the retry like any other end.
+  const dir = mkdtempSync(join(tmpdir(), "chs-"));
+  const fake = await fakeSharedChannel(join(dir, "channel.sock"), "shared_status", { dropFirstListing: true });
+  const { mgr } = manager({ retryBaseMs: 50, retryMaxMs: 50 });
+  try {
+    await mgr.connectAll({
+      shared: { command: process.execPath, args: [SHARED_CMD, "channel"], env: { FAKE_SOCKET: fake.path }, shared: true },
+    }, "sid", dir);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(fake.connections.length, 2, "it reconnected after the dropped connection");
+    const conns = mgr.connections();
+    assert.equal(conns.length, 1);
+    assert.deepEqual(conns[0].tools.map((t) => t.name), ["shared_status"]);
+  } finally {
+    await mgr.closeAll();
+    await fake.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
