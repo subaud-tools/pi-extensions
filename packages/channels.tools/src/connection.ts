@@ -434,6 +434,10 @@ export class ConnectionManager {
     // the client here makes the in-flight request reject immediately
     // instead of waiting out JsonRpcClient's 30s timeout.
     let handshakeDone = false;
+    // Set when the transport ends before the handshake finished. A failed
+    // tools/list is otherwise tolerated, so without this a connection that
+    // closed during it went live with no tools and no retry.
+    let endedDuringHandshake = false;
     transport.onEnd((how) => {
       const entry = this.live.get(name);
       if (entry && entry.transport === transport) {
@@ -445,6 +449,7 @@ export class ConnectionManager {
         return;
       }
       if (!handshakeDone) {
+        endedDuringHandshake = true;
         this.opts.log(`channel ${name}: ${how} during handshake`);
         client.close();
       }
@@ -494,6 +499,13 @@ export class ConnectionManager {
     }
 
     handshakeDone = true;
+
+    if (endedDuringHandshake) {
+      client.close();
+      transport.close();
+      this.scheduleRetry(name, gen);
+      return undefined;
+    }
 
     if (gen !== this.generation) {
       client.close();

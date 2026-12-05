@@ -1,7 +1,8 @@
 // A tiny shared channel for tests: a unix socket server that records each
 // connection's first line (the hello), then answers initialize and
 // tools/list like a channel server and pushes one channel notification after
-// tools/list.
+// tools/list. With dropFirstListing, the first connection is closed when it
+// asks for tools/list, as a shared channel exiting for a new binary would.
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
 
@@ -12,7 +13,11 @@ export type FakeShared = {
   close(): Promise<void>;
 };
 
-export async function fakeSharedChannel(path: string, toolName = "shared_status"): Promise<FakeShared> {
+export async function fakeSharedChannel(
+  path: string,
+  toolName = "shared_status",
+  opts: { dropFirstListing?: boolean } = {},
+): Promise<FakeShared> {
   const connections: FakeShared["connections"] = [];
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
@@ -42,6 +47,10 @@ export async function fakeSharedChannel(path: string, toolName = "shared_status"
             serverInfo: { name: "fake-shared", version: "0.0.1" },
           } });
         } else if (msg.method === "tools/list") {
+          if (opts.dropFirstListing && connections.length === 1) {
+            socket.destroy();
+            return;
+          }
           send({ jsonrpc: "2.0", id: msg.id, result: { tools: [{
             name: toolName, description: "Report shared status", inputSchema: { type: "object", properties: {} },
           }] } });

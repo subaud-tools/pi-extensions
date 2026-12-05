@@ -5,6 +5,7 @@
 - A `channels.json` entry may carry `"shared": true`. channels.tools then runs its command with `--shared` added, reads the unix socket path it prints, connects, sends a first line naming the session (`session`, `cwd`, `harness: "pi"`, `pid`, `tmux`, `tmux_pane`) and speaks the same MCP over the socket as over a child's stdio, wakes and reports included. A dropped connection is retried like a server that died, running `--shared` again first. An entry without the key is spawned over stdio as before.
 - A subagent session that `@tintinweb/pi-subagents` runs in the parent's pi process no longer starts its own channel servers: the first session in the process owns the connections, and a later one registers its tools on them, so its tool calls act as the parent session, and it delivers no wakes. Its end leaves the parent's connections open.
 - A server that exits or a connection that closes now fails its in-flight tool calls at once instead of after the 30-second timeout.
+- A server or shared channel that ends during the handshake, `tools/list` included, is no longer taken as connected with no tools: it is retried like any other start that failed.
 
 ## 0.4.1
 
