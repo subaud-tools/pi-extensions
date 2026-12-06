@@ -94,6 +94,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
         log(`re-registering tools after a retry reconnect failed: ${String(error)}`);
       }
       reportActivity(connections);
+      reportWakeups(connections);
       for (const f of registry.followers) f(connections);
     },
     ...(deps.retryBaseMs !== undefined ? { retryBaseMs: deps.retryBaseMs } : {}),
@@ -166,6 +167,39 @@ export function createExtension(pi: any, deps: Deps = {}): void {
   pi.events?.on?.("subagents:started", (data: unknown) => activity.backgroundStarted(data));
   pi.events?.on?.("subagents:completed", (data: unknown) => activity.backgroundEnded(data));
   pi.events?.on?.("subagents:failed", (data: unknown) => activity.backgroundEnded(data));
+
+  // The wakeups report: this session's pending wake-ups, as pi-wakeup
+  // announces them on pi.events (`wakeup:pending`), sent to every connected
+  // server when they change and to every server each time one connects, like
+  // activity. A server that cannot read pi-wakeup's state file (diazo serve on
+  // a billet machine runs as another user) learns them this way. Only fire_at
+  // goes out: the server reads nothing else. The bus is shared with child
+  // sessions, so the latest set is kept per session id and only this
+  // session's is reported; kept by id because pi-wakeup may announce before
+  // this instance's session_start has read its id.
+  const wakeupsBySession = new Map<string, string[]>();
+  const ownWakeups = (): string[] => (sessionId !== undefined ? wakeupsBySession.get(sessionId) : undefined) ?? [];
+  function reportWakeups(connections: Connection[]): void {
+    const wakeups = ownWakeups().map((fire_at) => ({ fire_at }));
+    for (const c of connections) manager.report(c.name, { event: "wakeups", wakeups });
+  }
+  pi.events?.on?.("wakeup:pending", (data: unknown) => {
+    try {
+      const d = data as { sessionId?: unknown; wakeups?: unknown } | null;
+      if (typeof d?.sessionId !== "string" || !Array.isArray(d.wakeups)) return;
+      const times = d.wakeups
+        .map((w) => (w as { fire_at?: unknown } | null)?.fire_at)
+        .filter((t): t is string => typeof t === "string" && t !== "");
+      const before = wakeupsBySession.get(d.sessionId) ?? [];
+      if (times.length === 0) wakeupsBySession.delete(d.sessionId);
+      else wakeupsBySession.set(d.sessionId, times);
+      if (d.sessionId !== sessionId || following) return;
+      if (before.join(",") === times.join(",")) return;
+      reportWakeups(manager.connections());
+    } catch (error) {
+      log(`reporting wake-ups failed: ${String(error)}`);
+    }
+  });
 
   const wake = createWake({
     onHeld: (event) => {
@@ -393,6 +427,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
       // every other case.
       registerTools(manager.connections());
       reportActivity(manager.connections());
+      reportWakeups(manager.connections());
     } catch (error) {
       log(`session_start failed: ${String(error)}`);
     } finally {

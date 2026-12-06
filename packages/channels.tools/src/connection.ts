@@ -15,12 +15,15 @@ export const CHANNEL_NOTIFICATION = "notifications/claude/channel";
 // context), turn_ended (the turn it landed in settled). A notification needs
 // no answer, so a server that does not know it is unaffected. Also carries
 // activity, sent to every server: whether the session is working (a turn or a
-// background agent is running), on each change and each time it connects.
+// background agent is running), on each change and each time it connects;
+// and wakeups, the session's pending wake-ups (pi-wakeup's `fire_at` times,
+// soonest first, empty when none), sent the same way.
 export const REPORT_NOTIFICATION = "notifications/channels/report";
 
 export type Report =
   | { event: "held" | "landed" | "turn_ended"; report: string }
-  | { event: "activity"; working: boolean };
+  | { event: "activity"; working: boolean }
+  | { event: "wakeups"; wakeups: Array<{ fire_at: string }> };
 
 const PROTOCOL_VERSION = "2025-06-18";
 const RETRY_BASE_MS = 30_000;

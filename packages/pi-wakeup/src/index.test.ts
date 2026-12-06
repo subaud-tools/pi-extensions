@@ -31,6 +31,8 @@ function harness(
     // test writes to the real ~/.local/state.
     stateDir?: string;
     sessionId?: string;
+    // Make pi.events.emit throw, to prove containment.
+    emitThrows?: boolean;
   } = {},
 ) {
   const stateDir = opts.stateDir ?? mkdtempSync(join(tmpdir(), "pi-wakeup-test-"));
@@ -44,6 +46,7 @@ function harness(
   const intervals: Interval[] = [];
   const tmuxCalls: TmuxCall[] = [];
   const widgetCalls: WidgetCall[] = [];
+  const emitted: Array<{ channel: string; data: any }> = [];
 
   const ctx = {
     sessionManager: { getSessionId: () => opts.sessionId ?? "sess-1" },
@@ -74,6 +77,12 @@ function harness(
     },
     appendEntry(type: string, data: any) {
       entries.push({ type, data });
+    },
+    events: {
+      emit(channel: string, data: unknown) {
+        if (opts.emitThrows) throw new Error("bus boom");
+        emitted.push({ channel, data });
+      },
     },
   };
 
@@ -137,6 +146,8 @@ function harness(
     tmuxCalls,
     tmuxSets,
     widgetCalls,
+    emitted,
+    announced: () => emitted.filter((e) => e.channel === "wakeup:pending").map((e) => e.data),
     schedule,
     cancel,
     fire,
@@ -451,4 +462,65 @@ test("state file: an unwritable state dir never fails the schedule", async () =>
   const h = harness({ stateDir: "/dev/null/pi-wakeup" });
   const res = await h.schedule({ delay_seconds: 120, prompt: "a" });
   assert.match(res.content[0].text, /Scheduled wake-1/);
+});
+
+// --- Pending wakeups announced on pi.events --------------------------------
+
+test("announce: session_start announces the empty set", () => {
+  const h = harness();
+  assert.deepEqual(h.announced(), [{ sessionId: "sess-1", wakeups: [] }]);
+});
+
+test("announce: a schedule announces the set as the file has it, soonest first", async () => {
+  const h = harness({ nowMs: Date.UTC(2026, 10, 6, 18, 0, 0) });
+  await h.schedule({ delay_seconds: 600, prompt: "x", reason: "CI" });
+  await h.schedule({ delay_seconds: 120, prompt: "y" });
+  assert.deepEqual(h.announced().at(-1), {
+    sessionId: "sess-1",
+    wakeups: [
+      { fire_at: "2026-11-06T18:02:00Z", reason: "" },
+      { fire_at: "2026-11-06T18:10:00Z", reason: "CI" },
+    ],
+  });
+});
+
+test("announce: a fire announces what is left, then the empty set", async () => {
+  const h = harness();
+  await h.schedule({ delay_seconds: 120, prompt: "a", reason: "first" });
+  await h.schedule({ delay_seconds: 300, prompt: "b", reason: "second" });
+  h.fire(h.timers[0]);
+  assert.deepEqual(h.announced().at(-1).wakeups.map((w: any) => w.reason), ["second"]);
+  h.fire(h.timers[1]);
+  assert.deepEqual(h.announced().at(-1), { sessionId: "sess-1", wakeups: [] });
+});
+
+test("announce: cancelling one, then all, announces each set", async () => {
+  const h = harness();
+  await h.schedule({ delay_seconds: 120, prompt: "a", reason: "first" });
+  await h.schedule({ delay_seconds: 300, prompt: "b", reason: "second" });
+  await h.cancel({ id: "wake-1" });
+  assert.deepEqual(h.announced().at(-1).wakeups.map((w: any) => w.reason), ["second"]);
+  await h.cancel({});
+  assert.deepEqual(h.announced().at(-1), { sessionId: "sess-1", wakeups: [] });
+});
+
+test("announce: a session end announces the empty set; a reload's new copy announces what it re-armed", async () => {
+  const quit = harness();
+  await quit.schedule({ delay_seconds: 120, prompt: "a" });
+  quit.handlers.get("session_shutdown")!({ reason: "quit" });
+  assert.deepEqual(quit.announced().at(-1), { sessionId: "sess-1", wakeups: [] });
+
+  const before = harness();
+  await before.schedule({ delay_seconds: 120, prompt: "a", reason: "ci" });
+  before.handlers.get("session_shutdown")!({ reason: "reload" });
+  const after = harness({ startEvent: { reason: "reload" }, stateDir: before.stateDir, nowMs: 31_000 });
+  assert.deepEqual(after.announced().map((a: any) => a.wakeups.map((w: any) => w.reason)), [["ci"]]);
+});
+
+test("announce: a throwing event bus never fails a schedule or a fire", async () => {
+  const h = harness({ emitThrows: true });
+  const res = await h.schedule({ delay_seconds: 120, prompt: "a" });
+  assert.match(res.content[0].text, /Scheduled wake-1/);
+  assert.doesNotThrow(() => h.fire(h.timers[0]));
+  assert.equal(h.sent.length, 1);
 });

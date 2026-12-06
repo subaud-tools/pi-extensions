@@ -678,9 +678,13 @@ async function allReportsOf(tools: Map<string, ToolDef>): Promise<Array<{ event:
   return JSON.parse(result.content[0].text.replace(/^reports:/, ""));
 }
 
-// The event reports only; the activity reports have tests of their own below.
+// The event reports only; the activity and wakeups reports have tests of their own below.
 async function reportsOf(tools: Map<string, ToolDef>): Promise<unknown[]> {
-  return (await allReportsOf(tools)).filter((r) => r.event !== "activity");
+  return (await allReportsOf(tools)).filter((r) => r.event !== "activity" && r.event !== "wakeups");
+}
+
+async function wakeupsOf(tools: Map<string, ToolDef>): Promise<unknown[]> {
+  return (await allReportsOf(tools)).filter((r) => r.event === "wakeups");
 }
 
 async function activityOf(tools: Map<string, ToolDef>): Promise<unknown[]> {
@@ -830,6 +834,82 @@ test("a server that connects on a retry is told the current state", async () => 
     await new Promise((r) => setTimeout(r, 800));
     assert.ok(tools.has("fake_status"), "the retry connected");
     assert.deepEqual(await activityOf(tools), [{ event: "activity", working: true }]);
+  } finally {
+    await fire("session_shutdown");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The wakeups report: the session's pending wake-ups, as pi-wakeup announces
+// them on pi.events, sent to every connected server when they change and each
+// time a server connects. Only fire_at goes out.
+const WAKE = { fire_at: "2026-12-06T18:10:00Z", reason: "CI" };
+
+test("a server is told the session's wake-ups when it connects, and again when they change", async () => {
+  const { pi, fire, bus, tools } = fakePi();
+  createExtension(pi as never, { env: {}, loadConfig: reportingFake() });
+  try {
+    await fire("session_start", { reason: "startup" });
+    bus("wakeup:pending", { sessionId: "session-xyz", wakeups: [WAKE] });
+    bus("wakeup:pending", { sessionId: "session-xyz", wakeups: [WAKE] });
+    bus("wakeup:pending", { sessionId: "session-xyz", wakeups: [] });
+    assert.deepEqual(await wakeupsOf(tools), [
+      { event: "wakeups", wakeups: [] },
+      { event: "wakeups", wakeups: [{ fire_at: "2026-12-06T18:10:00Z" }] },
+      { event: "wakeups", wakeups: [] },
+    ], "an unchanged set is not sent again");
+  } finally {
+    await fire("session_shutdown");
+  }
+});
+
+test("wake-ups announced before session_start are sent when the server connects", async () => {
+  const { pi, fire, bus, tools } = fakePi();
+  createExtension(pi as never, { env: {}, loadConfig: reportingFake() });
+  try {
+    bus("wakeup:pending", { sessionId: "session-xyz", wakeups: [WAKE] });
+    await fire("session_start", { reason: "startup" });
+    assert.deepEqual(await wakeupsOf(tools), [
+      { event: "wakeups", wakeups: [{ fire_at: "2026-12-06T18:10:00Z" }] },
+    ]);
+  } finally {
+    await fire("session_shutdown");
+  }
+});
+
+test("another session's wake-ups are ignored", async () => {
+  const { pi, fire, bus, tools } = fakePi();
+  createExtension(pi as never, { env: {}, loadConfig: reportingFake() });
+  try {
+    await fire("session_start", { reason: "startup" });
+    bus("wakeup:pending", { sessionId: "child-session", wakeups: [WAKE] });
+    bus("wakeup:pending", { wakeups: [WAKE] });
+    assert.deepEqual(await wakeupsOf(tools), [{ event: "wakeups", wakeups: [] }]);
+  } finally {
+    await fire("session_shutdown");
+  }
+});
+
+test("a server that connects on a retry is told the current wake-ups", async () => {
+  const { pi, fire, bus, tools } = fakePi();
+  const dir = mkdtempSync(join(tmpdir(), "pi-channels-wakeups-"));
+  const counterFile = join(dir, "count.txt");
+  try {
+    createExtension(pi as never, {
+      env: {},
+      loadConfig: () => ({
+        fake: { command: process.execPath, args: [FLAKY], env: { FLAKY_COUNTER_FILE: counterFile, FAKE_RECORD_REPORTS: "1" } },
+      }),
+      retryBaseMs: 200,
+      retryMaxMs: 200,
+    });
+    await fire("session_start", { reason: "startup" });
+    bus("wakeup:pending", { sessionId: "session-xyz", wakeups: [WAKE] });
+    await new Promise((r) => setTimeout(r, 800));
+    assert.ok(tools.has("fake_status"), "the retry connected");
+    assert.deepEqual(await wakeupsOf(tools), [
+      { event: "wakeups", wakeups: [{ fire_at: "2026-12-06T18:10:00Z" }] },
+    ]);
   } finally {
     await fire("session_shutdown");
     rmSync(dir, { recursive: true, force: true });
