@@ -27,6 +27,8 @@
 // every schedule, fire and cancel, atomically (temp file + rename), and the
 // file is removed when none are pending or the session ends. A workspace's
 // idle stop reads it, so a session waiting on a wakeup keeps the machine up.
+// The same set is announced on pi.events as `wakeup:pending` (see announce()),
+// which channels.tools reports to its servers.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -41,6 +43,7 @@ import {
   stateDir as defaultStateDir,
   wakeupMessage,
 } from "./schedule.ts";
+import type { PendingState } from "./schedule.ts";
 
 // fireAtMs is tracked per pending wakeup so the countdown display can derive
 // how long is left; it's the same value persisted in the wakeup_scheduled entry.
@@ -288,23 +291,38 @@ export function createWakeup(pi: any, deps: Deps = {}): void {
   }
 
   // Write the pending set to the state file, or remove it when nothing is
-  // pending. Best-effort: a failure is logged and never fails a tool call, a
-  // timer callback or a shutdown.
+  // pending, and announce it on pi.events. Best-effort: a failure is logged
+  // and never fails a tool call, a timer callback or a shutdown.
   function writeState(): void {
     const file = stateFile();
     if (!file) return;
+    const view = [...pending.values()].map((p) => ({ fireAtMs: p.fireAtMs, reason: p.reason }));
+    const state = pendingState(sessionId!, view);
     try {
       if (pending.size === 0) {
         rmSync(file, { force: true });
-        return;
+      } else {
+        mkdirSync(stateDir, { recursive: true });
+        const tmp = `${file}.${process.pid}.tmp`;
+        writeFileSync(tmp, `${JSON.stringify(state)}\n`);
+        renameSync(tmp, file);
       }
-      const view = [...pending.values()].map((p) => ({ fireAtMs: p.fireAtMs, reason: p.reason }));
-      mkdirSync(stateDir, { recursive: true });
-      const tmp = `${file}.${process.pid}.tmp`;
-      writeFileSync(tmp, `${JSON.stringify(pendingState(sessionId!, view))}\n`);
-      renameSync(tmp, file);
     } catch (error) {
       log(`state file write failed: ${String(error)}`);
+    }
+    announce(state.wakeups);
+  }
+
+  // The same set, soonest first, as `wakeup:pending` on pi.events, so
+  // channels.tools can report it to a server that cannot read the state file
+  // (diazo serve on a billet machine runs as another user). Every change
+  // announces it, an empty list when none are pending; session_start
+  // announces what it re-armed, so a listener learns the set it starts with.
+  function announce(wakeups: PendingState["wakeups"]): void {
+    try {
+      pi.events?.emit?.("wakeup:pending", { sessionId, wakeups });
+    } catch (error) {
+      log(`announcing pending wakeups failed: ${String(error)}`);
     }
   }
 

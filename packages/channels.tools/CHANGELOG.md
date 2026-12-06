@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0
+
+- A session's pending wake-ups are reported to every connected channel server as `{"event":"wakeups","wakeups":[{"fire_at":"<RFC 3339>"}]}`, soonest first and empty when none are pending, on each change and each time a server connects, beside the activity report. They come from pi-wakeup's `wakeup:pending` announcement on pi's event bus; only this session's are reported, never a subagent session's, and only the fire times go out.
+
 ## 0.5.1
 
 - A shared channel that exits for a new binary no longer leaves sessions without it for 30 seconds. A shared channel that closes a live connection is reconnected at once, running `--shared` again, which starts the new channel; after one such reconnect per 30 seconds, a channel that keeps closing connections waits out the backoff as before.
