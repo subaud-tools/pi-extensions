@@ -296,8 +296,14 @@ export function createWakeup(pi: any, deps: Deps = {}): void {
   function writeState(): void {
     const file = stateFile();
     if (!file) return;
-    const view = [...pending.values()].map((p) => ({ fireAtMs: p.fireAtMs, reason: p.reason }));
-    const state = pendingState(sessionId!, view);
+    let state: PendingState;
+    try {
+      const view = [...pending.values()].map((p) => ({ fireAtMs: p.fireAtMs, reason: p.reason }));
+      state = pendingState(sessionId!, view);
+    } catch (error) {
+      log(`pending set unreadable: ${String(error)}`);
+      return;
+    }
     try {
       if (pending.size === 0) {
         rmSync(file, { force: true });
