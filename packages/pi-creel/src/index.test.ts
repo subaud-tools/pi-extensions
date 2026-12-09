@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createCreel, type Deps } from "./index.ts";
+import { createCreel, defaultRunAsk, type Deps } from "./index.ts";
 import type { TmuxContext } from "./tmux.ts";
 
 type Registered = {
@@ -28,6 +28,7 @@ const okDeps = (overrides: Partial<Deps> = {}): Deps => ({
   spawnPopup: () => {},
   waitForToken: async () => "added",
   tmpStatusPath: () => "/tmp/creel-status-test",
+  onBillet: () => false,
   ...overrides,
 });
 
@@ -141,4 +142,94 @@ test("the tool description states the dest rule", () => {
   let def: any;
   createCreel({ registerTool(d: any) { def = d; } }, okDeps());
   assert.match(def.parameters.properties.dest.description, /inside the working directory/);
+});
+
+// On billet: creel ask, no tmux, no popup, no status file.
+const SENTINEL = "sk-VAULT-SENTINEL-3c9e1f7a2b";
+
+function billetDeps(stdout: string, asks: { name: string; why?: string }[] = []): Deps {
+  return okDeps({
+    onBillet: () => true,
+    resolveTmux: () => undefined,
+    spawnPopup: () => { throw new Error("the popup ran on billet"); },
+    tmpStatusPath: () => { throw new Error("a status file was made on billet"); },
+    waitForToken: async () => { throw new Error("a status file was waited on on billet"); },
+    runAsk: async (name, why) => {
+      asks.push({ name, why });
+      return stdout;
+    },
+  });
+}
+
+test("on billet request_secret runs creel ask and maps each token", async () => {
+  const cases: [string, RegExp][] = [
+    ["added\n", /^Added WANDB_API_KEY to your billet vault\. .*creel exec WANDB_API_KEY -- <command>/],
+    ["updated\n", /^Updated WANDB_API_KEY in your billet vault\. .*creel exec WANDB_API_KEY -- <command>/],
+    ["cancelled\n", /^Capture cancelled; nothing was saved for WANDB_API_KEY\.$/],
+    ["no-answer\n", /^Nobody answered within two minutes; nothing was saved for WANDB_API_KEY\.$/],
+    ["error:billet-agent answered 403 Forbidden\n", /^Could not ask for WANDB_API_KEY on your billet pages \(billet-agent answered 403 Forbidden\); nothing was saved\.$/],
+  ];
+  for (const [stdout, want] of cases) {
+    const asks: { name: string; why?: string }[] = [];
+    const reg = harness(billetDeps(stdout, asks));
+    const text = await run(reg, { name: "WANDB_API_KEY", dest: "../outside/.env", why: "to run the live W&B test" });
+    assert.match(text, want, stdout);
+    assert.doesNotMatch(text, /\.env/, stdout);
+    assert.deepEqual(asks, [{ name: "WANDB_API_KEY", why: "to run the live W&B test" }]);
+  }
+});
+
+test("on billet the reply holds only the token's meaning", async () => {
+  for (const stdout of [SENTINEL + "\n", "", "added\n" + SENTINEL + "\n"]) {
+    const reg = harness(billetDeps(stdout));
+    const text = await run(reg, { name: "K" });
+    assert.doesNotMatch(text, new RegExp(SENTINEL), JSON.stringify(stdout));
+  }
+  const reg = harness(billetDeps(SENTINEL + "\n"));
+  assert.match(await run(reg, { name: "K" }), /unexpected answer; nothing is known to be saved for K/);
+});
+
+test("on billet a creel ask that fails says so without its output", async () => {
+  const reg = harness(okDeps({
+    onBillet: () => true,
+    runAsk: async () => { throw Object.assign(new Error("spawn creel ENOENT"), { code: "ENOENT" }); },
+  }));
+  assert.match(await run(reg, { name: "K" }), /'creel' binary was not found/);
+  const old = harness(billetDeps(""));
+  assert.match(await run(old, { name: "K" }), /creel ask gave no answer.*update creel/);
+});
+
+test("on billet a bad name is refused before creel ask", async () => {
+  const asks: { name: string; why?: string }[] = [];
+  const reg = harness(billetDeps("added\n", asks));
+  assert.match(await run(reg, { name: "A-B" }), /not a valid environment-variable name/);
+  assert.equal(asks.length, 0);
+});
+
+test("the default creel ask passes only the name and why, and reads the token from a failing exit", async () => {
+  const calls: string[][] = [];
+  const execFile = (async (_cmd: string, args: string[]) => {
+    calls.push(args);
+    if (args.includes("--why")) return { stdout: "added\n", stderr: "" };
+    throw Object.assign(new Error("Command failed"), { stdout: "error:no sheet\n", code: 1 });
+  }) as any;
+  assert.equal(await defaultRunAsk("K", "to test", execFile), "added\n");
+  assert.equal(await defaultRunAsk("K", undefined, execFile), "error:no sheet\n");
+  assert.deepEqual(calls, [["ask", "K", "--why", "to test"], ["ask", "K"]]);
+});
+
+test("the description and why say the field opens on billet", () => {
+  let def: any;
+  createCreel({ registerTool(d: any) { def = d; } }, okDeps());
+  assert.match(def.description, /billet/);
+  assert.match(def.parameters.properties.why.description, /billet/);
+  assert.deepEqual(def.parameters.required, ["name"]);
+});
+
+test("off billet why is accepted and the popup runs as before", async () => {
+  let gotCommand = "";
+  const reg = harness(okDeps({ spawnPopup: (_t, c) => { gotCommand = c; } }));
+  await run(reg, { name: "K", why: "to test" });
+  assert.equal(gotCommand.includes("to test"), false);
+  assert.match(gotCommand, /creel 'K' --dest '\.env'/);
 });

@@ -12,10 +12,23 @@ user pastes once, and the value goes straight from the popup into the target
 
 ## Tool
 
-`request_secret(name, dest?)`
+`request_secret(name, dest?, why?)`
 
 - `name` — the environment-variable name, e.g. `OPENAI_API_KEY`.
-- `dest` — path to the `.env` (relative to cwd), default `.env`.
+- `dest` — path to the `.env` (relative to cwd), default `.env`. Ignored on
+  billet.
+- `why` — one short line on what the secret is for, shown on billet's masked
+  field (e.g. "to run the live W&B test"). Ignored off billet.
+
+## On a billet workspace
+
+When `/run/billet-asks.sock` exists (billet-agent takes asks), the tool runs
+`creel ask NAME --why TEXT` instead of the popup: billet opens a masked field
+on your billet pages, the value goes to your billet vault, and creel prints one
+token (`added` / `updated` / `cancelled` / `no-answer` / `error:<reason>`),
+which the tool maps to its reply. No tmux popup opens, no status file is made
+and no `.env` is written; `creel exec NAME -- <command>` reads the vault there.
+Off billet nothing changes.
 
 ## Consuming the secret
 
