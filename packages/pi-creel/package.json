@@ -1,7 +1,7 @@
 {
   "name": "pi-creel",
-  "version": "0.2.4",
-  "description": "request_secret for the pi coding agent: capture an API key into a local .env via a tmux popup (the creel tool) so it never enters the chat/context.",
+  "version": "0.3.0",
+  "description": "request_secret for the pi coding agent: capture an API key into a local .env via a tmux popup (the creel tool), or into your billet vault on a billet workspace, so it never enters the chat/context.",
   "type": "module",
   "license": "MIT",
   "repository": {

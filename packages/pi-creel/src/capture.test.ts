@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { validName, creelCommand, tokenToText } from "./capture.ts";
+import { validName, creelCommand, tokenToText, vaultTokenToText, BILLET_ASKS_SOCKET } from "./capture.ts";
 
 test("validName accepts env identifiers and rejects the rest", () => {
   for (const s of ["A", "OPENAI_API_KEY", "_x", "a1_b2"]) {
@@ -44,4 +44,24 @@ test("a successful capture tells the model how to consume the secret", () => {
     // ...and steers the model away from reading the .env itself.
     assert.match(text, /do not read|don't read/i);
   }
+});
+
+test("the billet test is the asks socket, as creel has it", () => {
+  assert.equal(BILLET_ASKS_SOCKET, "/run/billet-asks.sock");
+});
+
+test("vaultTokenToText names the vault, never a file, and never repeats an unknown token", () => {
+  assert.match(vaultTokenToText("added", "K"), /^Added K to your billet vault\./);
+  assert.match(vaultTokenToText("updated", "K"), /^Updated K in your billet vault\./);
+  assert.equal(vaultTokenToText("cancelled", "K"), "Capture cancelled; nothing was saved for K.");
+  assert.equal(vaultTokenToText("no-answer", "K"), "Nobody answered within two minutes; nothing was saved for K.");
+  assert.equal(vaultTokenToText("error:it broke", "K"), "Could not ask for K on your billet pages (it broke); nothing was saved.");
+  assert.doesNotMatch(vaultTokenToText("sk-secret", "K"), /sk-secret/);
+  for (const t of ["added", "updated", "cancelled", "no-answer", "error:x"]) {
+    assert.doesNotMatch(vaultTokenToText(t, "K"), /\.env/);
+  }
+});
+
+test("tokenToText knows no-answer", () => {
+  assert.match(tokenToText("no-answer", "K", ".env"), /Nobody answered within two minutes; nothing was recorded for K/);
 });

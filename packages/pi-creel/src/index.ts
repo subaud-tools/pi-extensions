@@ -8,11 +8,18 @@
 // only ever sees the token (added / updated / cancelled / error), never the
 // value.
 //
+// On a billet workspace (billet-agent's asks socket exists) it runs
+// `creel ask NAME` instead: billet opens the masked field on the user's
+// billet pages, the value goes to their billet vault, and creel prints one
+// token (added / updated / cancelled / no-answer / error:<reason>). No tmux,
+// no popup, no status file, no .env.
+//
 // The pure pieces (schema, command string, token mapping) live in capture.ts;
 // this file is the thin, injectable pi/tmux/fs wiring, in the same split
 // pi-wakeup and guardrails use.
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, watch } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,8 +29,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { resolveTmux, type TmuxContext } from "./tmux.ts";
 import {
   REQUEST_SECRET_PARAMS,
+  BILLET_ASKS_SOCKET,
   creelCommand,
   tokenToText,
+  vaultTokenToText,
   destInsideCwd,
   outsideCwdText,
   validName,
@@ -34,6 +43,9 @@ const POPUP_WIDTH = "64";
 const POPUP_HEIGHT = "14";
 const TOKEN_TIMEOUT_MS = 120_000;
 const POLL_INTERVAL_MS = 150;
+// creel ask waits two minutes itself, and a little more for billet's own
+// "no answer"; this only stops a creel that never returns.
+const ASK_TIMEOUT_MS = TOKEN_TIMEOUT_MS + 30_000;
 
 export type WatchHandle = { close: () => void };
 
@@ -50,7 +62,40 @@ export type Deps = {
   readEventFile?: (path: string) => string;
   eventMtimeMs?: (path: string) => number;
   mkdir?: (dir: string) => void;
+  onBillet?: () => boolean;
+  runAsk?: (name: string, why: string | undefined) => Promise<string>;
 };
+
+type ExecFileAsync = (
+  cmd: string,
+  args: string[],
+  opts: { timeout: number; maxBuffer: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
+// defaultRunAsk runs `creel ask NAME [--why TEXT]` without blocking pi (the
+// popup path's execFileSync would hold it for two minutes) and returns its
+// stdout: one token line. creel exits non-zero with error:<reason>, so a
+// failing exit's stdout is the answer too; a failure with no stdout is
+// thrown. Its stderr is never read into the reply.
+export async function defaultRunAsk(
+  name: string,
+  why: string | undefined,
+  run: ExecFileAsync = promisify(execFile) as unknown as ExecFileAsync,
+): Promise<string> {
+  const args = ["ask", name];
+  if (why) args.push("--why", why);
+  try {
+    const { stdout } = await run("creel", args, { timeout: ASK_TIMEOUT_MS, maxBuffer: 64 * 1024 });
+    return String(stdout);
+  } catch (error: any) {
+    if (error && typeof error.stdout === "string" && error.stdout !== "") return error.stdout;
+    throw error;
+  }
+}
+
+function defaultOnBillet(): boolean {
+  return existsSync(BILLET_ASKS_SOCKET);
+}
 
 function defaultReadStatus(statusPath: string): string | undefined {
   try {
@@ -126,21 +171,44 @@ export function createCreel(pi: any, deps: Deps = {}): void {
   const wait = deps.waitForToken ?? defaultWaitForToken;
   const tmpPath = deps.tmpStatusPath ?? defaultTmpStatusPath;
   const readStatus = deps.readStatus ?? defaultReadStatus;
+  const onBillet = deps.onBillet ?? defaultOnBillet;
+  const runAsk = deps.runAsk ?? ((name: string, why: string | undefined) => defaultRunAsk(name, why));
 
   pi.registerTool({
     name: "request_secret",
     label: "Request Secret",
     description:
-      "Capture an API key, token, password, or any secret from the user WITHOUT it entering the chat or your context. Opens a masked tmux popup (the creel tool); the user pastes once and the value is written straight into a local .env (chmod 600). ALWAYS use this instead of asking the user to paste a secret into chat: any time you need a credential, or are about to say 'paste your ... key/token', call request_secret first. You receive only a confirmation (added/updated/cancelled), never the value. Requires a tmux session and the 'creel' binary on PATH.",
+      "Capture an API key, token, password, or any secret from the user WITHOUT it entering the chat or your context. Opens a masked tmux popup (the creel tool); the user pastes once and the value is written straight into a local .env (chmod 600). ALWAYS use this instead of asking the user to paste a secret into chat: any time you need a credential, or are about to say 'paste your ... key/token', call request_secret first. On a billet workspace it opens a masked field on the user's billet pages instead, and the value goes to their billet vault (no .env; dest is ignored). You receive only a confirmation (added/updated/cancelled), never the value. Requires a tmux session (or billet) and the 'creel' binary on PATH.",
     promptSnippet:
-      "request_secret(name, dest?) - need ANY secret, API key, token, or password? ALWAYS capture it via this popup instead of asking the user to paste it into chat.",
+      "request_secret(name, dest?, why?) - need ANY secret, API key, token, or password? ALWAYS capture it via this popup instead of asking the user to paste it into chat.",
     parameters: REQUEST_SECRET_PARAMS,
-    async execute(_id: string, params: { name?: string; dest?: string }) {
+    async execute(_id: string, params: { name?: string; dest?: string; why?: string }) {
       const name = typeof params?.name === "string" ? params.name : "";
       const dest = typeof params?.dest === "string" && params.dest ? params.dest : ".env";
 
       if (!validName(name)) {
         return reply(`"${name}" is not a valid environment-variable name; nothing captured.`);
+      }
+
+      if (onBillet()) {
+        const why = typeof params?.why === "string" && params.why ? params.why : undefined;
+        let stdout: string;
+        try {
+          stdout = await runAsk(name, why);
+        } catch (error: any) {
+          if (error?.code === "ENOENT") {
+            return reply("The 'creel' binary was not found on PATH. Install the tackle 'creel' tool, then retry.");
+          }
+          stdout = "";
+        }
+        // One token line; anything after it is not read.
+        const token = stdout.split("\n")[0].trim();
+        if (token === "") {
+          return reply(
+            `creel ask gave no answer, so nothing is known to be saved for ${name}; this creel may be too old to ask on billet: update creel (kempt update), then retry.`,
+          );
+        }
+        return reply(vaultTokenToText(token, name));
       }
 
       const tmux = resolve(process.env);

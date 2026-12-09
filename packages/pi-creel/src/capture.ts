@@ -15,11 +15,22 @@ export const REQUEST_SECRET_PARAMS = {
     dest: {
       type: "string",
       description:
-        "Path to the .env file to write. Must be inside the working directory (relative, e.g. .env or .worktrees/<name>/.env); creel refuses anything outside it. Defaults to .env.",
+        "Path to the .env file to write. Must be inside the working directory (relative, e.g. .env or .worktrees/<name>/.env); creel refuses anything outside it. Defaults to .env. Ignored on billet, where the value goes to the user's billet vault.",
+    },
+    why: {
+      type: "string",
+      description:
+        "One short line on what the secret is for, shown on billet's masked field, e.g. to run the live W&B test.",
     },
   },
   required: ["name"],
 } as const;
+
+// BILLET_ASKS_SOCKET mirrors creel's asksSocketPath: billet-agent's asks
+// socket. Its existing is how pi-creel knows it is on a billet workspace,
+// where request_secret runs `creel ask` instead of the tmux popup (billet
+// sessions run in tmux too, so tmux can't tell).
+export const BILLET_ASKS_SOCKET = "/run/billet-asks.sock";
 
 // ValidName mirrors the Go creel.ValidName: a legal env-var name.
 export function validName(s: string): boolean {
@@ -80,11 +91,37 @@ export function tokenToText(
       return `Updated ${name} in ${dest}.` + howToUse;
     case "cancelled":
       return `Capture cancelled; nothing was written for ${name}.`;
+    case "no-answer":
+      return `Nobody answered within two minutes; nothing was recorded for ${name}.`;
     default:
       if (token === "error:dest-outside-cwd") return outsideCwdText(name, cwd);
       if (token.startsWith("error:")) {
         return `Could not store ${name}: ${token.slice("error:".length)}.`;
       }
       return `Capture finished with an unexpected status (${token}).`;
+  }
+}
+
+// vaultTokenToText maps `creel ask`'s token on billet to the reply the model
+// sees. It names the user's billet vault, never a file, and never repeats a
+// token creel doesn't print.
+export function vaultTokenToText(token: string, name: string): string {
+  const howToUse =
+    ` The value was not shown here. To use it, run \`creel exec ${name} -- <command>\`,` +
+    ` which puts ${name} in that command's environment only.`;
+  switch (token) {
+    case "added":
+      return `Added ${name} to your billet vault.` + howToUse;
+    case "updated":
+      return `Updated ${name} in your billet vault.` + howToUse;
+    case "cancelled":
+      return `Capture cancelled; nothing was saved for ${name}.`;
+    case "no-answer":
+      return `Nobody answered within two minutes; nothing was saved for ${name}.`;
+    default:
+      if (token.startsWith("error:")) {
+        return `Could not ask for ${name} on your billet pages (${token.slice("error:".length)}); nothing was saved.`;
+      }
+      return `creel ask gave an unexpected answer; nothing is known to be saved for ${name}.`;
   }
 }
