@@ -43,8 +43,16 @@ function readServers(path: string): Record<string, ChannelServerDef> {
   return out;
 }
 
-export function loadChannelConfig(opts: { home: string; cwd: string }): Record<string, ChannelServerDef> {
+// only is PI_CHANNELS_ONLY: a comma-separated list of channel names. Set and
+// not blank, it keeps only those channels, after the global and project files
+// merge; a name with no entry is ignored. Unset or blank loads every channel.
+export function loadChannelConfig(opts: { home: string; cwd: string; only?: string }): Record<string, ChannelServerDef> {
   const global = readServers(join(opts.home, ".pi", "agent", "channels.json"));
   const project = readServers(join(opts.cwd, ".pi", "channels.json"));
-  return { ...global, ...project };
+  const all = { ...global, ...project };
+  const names = (opts.only ?? "").split(",").map((n) => n.trim()).filter((n) => n !== "");
+  if (names.length === 0) return all;
+  const out: Record<string, ChannelServerDef> = {};
+  for (const n of names) if (Object.hasOwn(all, n)) out[n] = all[n];
+  return out;
 }

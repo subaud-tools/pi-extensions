@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0
+
+- `PI_CHANNELS_ONLY` in the session's environment, a comma-separated list of channel names as `channels.json` keys them, connects only those channels. It applies after the global and project files merge; a name with no entry is ignored. Unset or blank loads every channel, as before.
+
 ## 0.6.0
 
 - A session's pending wake-ups are reported to every connected channel server as `{"event":"wakeups","wakeups":[{"fire_at":"<RFC 3339>"}]}`, soonest first and empty when none are pending, on each change and each time a server connects, beside the activity report. They come from pi-wakeup's `wakeup:pending` announcement on pi's event bus; only this session's are reported, never a subagent session's, and only the fire times go out.

@@ -51,7 +51,7 @@ function processRegistry(): Registry {
 }
 
 export function createExtension(pi: any, deps: Deps = {}): void {
-  const loadConfig = deps.loadConfig ?? ((cwd: string) => loadChannelConfig({ home: homedir(), cwd }));
+  const loadConfig = deps.loadConfig ?? ((cwd: string) => loadChannelConfig({ home: homedir(), cwd, only: process.env.PI_CHANNELS_ONLY }));
   const registry = processRegistry();
   const self = {};
   // Set at session_start: whether this instance owns the process's
