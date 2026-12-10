@@ -49,6 +49,17 @@ Real-world servers: [muster](https://muster.tools) (`muster channel`, a
 multi-agent mail bus) and galley (`galley channel`, document review) both
 speak this protocol.
 
+### Loading only some channels
+
+Set `PI_CHANNELS_ONLY` in the session's environment to a comma-separated list
+of channel names, as `channels.json` keys them, and only those channels
+connect. The filter applies after the global and project files merge; a name
+with no entry is ignored. Unset or blank loads every channel.
+
+```bash
+PI_CHANNELS_ONLY=my-bus,file pi
+```
+
 ## Behavior
 
 - An event arriving while the session is idle starts a turn immediately
