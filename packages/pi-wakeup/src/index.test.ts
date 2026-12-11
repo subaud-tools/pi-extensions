@@ -40,6 +40,9 @@ function harness(
   const tools = new Map<string, any>();
   const handlers = new Map<string, (event?: unknown, ctx?: unknown) => void>();
   const sent: Array<{ msg: any; opts: any }> = [];
+  // Resolvers waiting for the next delivered message (a wait wakes on a real
+  // process exit, so a test awaits it rather than firing a timer).
+  const sendWaiters: Array<() => void> = [];
   const entries: Array<{ type: string; data: any }> = [];
   const notifies: Array<{ text: string; level: string }> = [];
   const timers: Timer[] = [];
@@ -74,6 +77,7 @@ function harness(
     sendMessage(msg: any, o: any) {
       if (opts.sendThrows) throw new Error("boom");
       sent.push({ msg, opts: o });
+      for (const resolve of sendWaiters.splice(0)) resolve();
     },
     appendEntry(type: string, data: any) {
       entries.push({ type, data });
@@ -125,6 +129,17 @@ function harness(
   const schedule = (params: any) =>
     tools.get("schedule_wakeup").execute("call", params, undefined, undefined, ctx);
   const cancel = (params: any) => tools.get("cancel_wakeup").execute("call", params);
+  const wait = (params: any) =>
+    tools.get("wake_when_done").execute("call", params, undefined, undefined, ctx);
+  // Resolves on the next delivered message, or rejects after ms.
+  const nextSend = (ms = 5000) =>
+    new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("no wake delivered")), ms);
+      sendWaiters.push(() => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
   const fire = (t: Timer) => {
     if (!t.cancelled) t.fn();
   };
@@ -150,6 +165,8 @@ function harness(
     announced: () => emitted.filter((e) => e.channel === "wakeup:pending").map((e) => e.data),
     schedule,
     cancel,
+    wait,
+    nextSend,
     fire,
   };
 }
@@ -157,10 +174,11 @@ function harness(
 // A tmux env whose status line renders @wakeup -> the extension uses the bar.
 const TMUX_ENV = { TMUX: "/tmp/sock,42,0", TMUX_PANE: "%7" };
 
-test("registers both tools", () => {
+test("registers all three tools", () => {
   const h = harness();
   assert.ok(h.tools.has("schedule_wakeup"));
   assert.ok(h.tools.has("cancel_wakeup"));
+  assert.ok(h.tools.has("wake_when_done"));
 });
 
 test("scheduling arms a timer, persists, and firing while idle steers a fresh turn", async () => {
@@ -523,4 +541,155 @@ test("announce: a throwing event bus never fails a schedule or a fire", async ()
   assert.match(res.content[0].text, /Scheduled wake-1/);
   assert.doesNotThrow(() => h.fire(h.timers[0]));
   assert.equal(h.sent.length, 1);
+});
+
+// --- wake_when_done --------------------------------------------------------
+
+const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// True once pid is gone, checking for up to 3s; a killed process takes a moment.
+async function gone(pid: number): Promise<boolean> {
+  for (let i = 0; i < 30; i++) {
+    if (!alive(pid)) return true;
+    await tick(100);
+  }
+  return false;
+}
+
+// A command that starts a grandchild sleep, prints its pid and writes it to a
+// file, and waits on it: stopping the wait must kill the whole process group,
+// not just the shell.
+function grandchild(): { command: string; pid: () => Promise<number> } {
+  const file = join(mkdtempSync(join(tmpdir(), "pi-wakeup-pid-")), "pid");
+  return {
+    command: `sleep 30 & echo $! | tee ${file}; wait`,
+    async pid() {
+      for (let i = 0; i < 30; i++) {
+        const pid = existsSync(file) ? Number(readFileSync(file, "utf-8").trim()) : 0;
+        if (pid > 0) {
+          await tick(200); // let the echo reach the wait's output too
+          return pid;
+        }
+        await tick(100);
+      }
+      throw new Error("no pid written");
+    },
+  };
+}
+
+test("wake_when_done returns at once and wakes with the reason, command, exit code and output", async () => {
+  const h = harness({ idle: true });
+  const sent = h.nextSend();
+  const res = await h.wait({ command: "echo hi; exit 3", reason: "PR checks" });
+  assert.equal(res.details.id, "wait-1");
+  assert.equal(h.sent.length, 0, "returns before the command ends");
+  assert.equal(h.timers.at(-1)!.ms, 30 * 60_000, "default 30-minute limit");
+  await sent;
+  const msg = h.sent[0].msg.content;
+  assert.match(msg, /PR checks/);
+  assert.match(msg, /echo hi; exit 3/);
+  assert.match(msg, /exit code 3/);
+  assert.match(msg, /\nhi\n/);
+  assert.equal(h.sent[0].opts.triggerTurn, true);
+  assert.equal(h.sent[0].opts.deliverAs, "steer");
+  assert.equal(h.timers.at(-1)!.cancelled, true, "the limit timer is cleared");
+  assert.equal(existsSync(h.stateFile), false);
+});
+
+test("wake_when_done while a turn runs queues the wake as a followUp", async () => {
+  const h = harness({ idle: false });
+  const sent = h.nextSend();
+  await h.wait({ command: "true", reason: "x" });
+  await sent;
+  assert.equal(h.sent[0].opts.deliverAs, "followUp");
+  assert.match(h.sent[0].msg.content, /exit code 0/);
+});
+
+test("wake_when_done: a pending wait shows in the countdown, the state file and the announcement at its limit", async () => {
+  const h = harness({ nowMs: Date.UTC(2026, 11, 10, 18, 0, 0) });
+  const res = await h.wait({ command: "sleep 30", reason: "merge", limit_minutes: 10 });
+  assert.equal(h.timers.at(-1)!.ms, 10 * 60_000);
+  const expected = [{ fire_at: "2026-12-10T18:10:00Z", reason: "merge" }];
+  assert.deepEqual(h.readState().wakeups, expected);
+  assert.deepEqual(h.announced().at(-1).wakeups, expected);
+  assert.match(h.widgetCalls.at(-1)!.lines![0], /10m · merge/);
+  await h.cancel({ id: res.details.id });
+});
+
+test("wake_when_done: past its limit the process group is killed and the wake says timed out with the output so far", async () => {
+  const h = harness({ idle: true });
+  const g = grandchild();
+  await h.wait({ command: g.command, reason: "deploy", limit_minutes: 1 });
+  assert.equal(h.timers.at(-1)!.ms, 60_000);
+  const pid = await g.pid();
+  assert.ok(alive(pid));
+  h.fire(h.timers.at(-1)!);
+  assert.equal(h.sent.length, 1);
+  assert.match(h.sent[0].msg.content, /timed out after 1 minutes/);
+  assert.match(h.sent[0].msg.content, new RegExp(String(pid)));
+  assert.ok(await gone(pid), "the grandchild died with the group");
+  await tick(200);
+  assert.equal(h.sent.length, 1, "the exit after the kill wakes nothing more");
+});
+
+test("cancel_wakeup by id kills a pending wait and nothing is delivered", async () => {
+  const h = harness();
+  const g = grandchild();
+  const res = await h.wait({ command: g.command, reason: "x" });
+  const pid = await g.pid();
+  const c = await h.cancel({ id: res.details.id });
+  assert.match(c.content[0].text, /Cancelled wait-1/);
+  assert.equal(h.timers.at(-1)!.cancelled, true);
+  assert.ok(await gone(pid));
+  await tick(200);
+  assert.equal(h.sent.length, 0);
+  assert.equal(existsSync(h.stateFile), false);
+});
+
+test("cancel_wakeup with no id cancels timers and waits alike", async () => {
+  const h = harness();
+  await h.schedule({ delay_seconds: 120, prompt: "a" });
+  const g = grandchild();
+  const res = await h.wait({ command: g.command, reason: "x" });
+  const pid = await g.pid();
+  const c = await h.cancel({});
+  assert.match(c.content[0].text, /Cancelled 2 pending wakeups/);
+  assert.ok(await gone(pid));
+  await tick(200);
+  assert.equal(h.sent.length, 0);
+});
+
+test("session_shutdown kills a pending wait and nothing is delivered", async () => {
+  const h = harness();
+  const g = grandchild();
+  const res = await h.wait({ command: g.command, reason: "x" });
+  const pid = await g.pid();
+  h.handlers.get("session_shutdown")!({ reason: "quit" });
+  assert.ok(await gone(pid));
+  await tick(200);
+  assert.equal(h.sent.length, 0);
+  assert.equal(existsSync(h.stateFile), false);
+});
+
+test("a /reload hands a pending wait to the new copy, which wakes when it exits", async () => {
+  const before = harness({ nowMs: 1000 });
+  await before.wait({ command: "sleep 1; echo late; exit 4", reason: "ci", limit_minutes: 5 });
+  before.handlers.get("session_shutdown")!({ reason: "reload" });
+  const after = harness({ startEvent: { reason: "reload" }, stateDir: before.stateDir, nowMs: 61_000 });
+  assert.equal(after.timers.at(-1)!.ms, 4 * 60_000, "the limit re-armed for the time left");
+  assert.deepEqual(after.readState().wakeups.map((w: any) => w.reason), ["ci"]);
+  await after.nextSend();
+  assert.match(after.sent[0].msg.content, /exit code 4[\s\S]*late/);
+  assert.equal(before.sent.length, 0);
+  const next = await after.schedule({ delay_seconds: 60, prompt: "c" });
+  assert.equal(next.details.id, "wake-2", "ids continue, not reused");
 });

@@ -152,3 +152,81 @@ export function pendingState(session: string, pending: PendingView[]): PendingSt
     })),
   };
 }
+
+// --- wake_when_done --------------------------------------------------------
+// A wait runs a command that itself waits for something (a PR's checks, a
+// workflow run, a deploy) and wakes the session when it exits. Pure here: the
+// time limit, the bounded output tail and the wake's text; the child process
+// lives in index.ts.
+
+// Every wait has a time limit, so a command that never returns cannot hold a
+// session (or a workspace's idle stop) forever.
+export const DEFAULT_LIMIT_MINUTES = 30;
+export const MIN_LIMIT_MINUTES = 1;
+export const MAX_LIMIT_MINUTES = 120;
+
+// Omitted or not a number -> the default; otherwise floored into [MIN, MAX].
+// Never throws, like clampDelaySeconds.
+export function clampLimitMinutes(minutes: number | undefined): number {
+  if (typeof minutes !== "number" || Number.isNaN(minutes)) return DEFAULT_LIMIT_MINUTES;
+  if (minutes === Number.POSITIVE_INFINITY) return MAX_LIMIT_MINUTES;
+  if (!Number.isFinite(minutes)) return MIN_LIMIT_MINUTES;
+  const floored = Math.floor(minutes);
+  if (floored < MIN_LIMIT_MINUTES) return MIN_LIMIT_MINUTES;
+  if (floored > MAX_LIMIT_MINUTES) return MAX_LIMIT_MINUTES;
+  return floored;
+}
+
+// The wake carries the last TAIL_LINES lines of the command's combined
+// stdout and stderr. Only a bounded tail is kept in memory: a chatty command
+// running for two hours must not grow the session process.
+export const TAIL_LINES = 20;
+export const MAX_TAIL_CHARS = 16_384;
+
+// Add a chunk of output to the tail, keeping at most TAIL_LINES complete lines
+// plus the partial line after them, and at most MAX_TAIL_CHARS characters.
+export function appendTail(tail: string, chunk: string): string {
+  let text = tail + chunk;
+  const lines = text.split("\n");
+  if (lines.length > TAIL_LINES + 1) text = lines.slice(-(TAIL_LINES + 1)).join("\n");
+  if (text.length > MAX_TAIL_CHARS) text = text.slice(-MAX_TAIL_CHARS);
+  return text;
+}
+
+// The last n lines of the tail, trailing blank lines dropped.
+export function lastLines(tail: string, n = TAIL_LINES): string {
+  const lines = tail.replace(/\s+$/, "").split("\n");
+  return lines.slice(-n).join("\n");
+}
+
+// How a wait ended: the command exited (with a code, or by a signal), it ran
+// past its time limit and was stopped, or it could not be started at all.
+export type WaitOutcome =
+  | { kind: "exited"; code: number | null; signal: string | null }
+  | { kind: "timedOut"; limitMinutes: number }
+  | { kind: "failed"; error: string };
+
+// The message a finished wait delivers into the session.
+export function waitMessage(w: {
+  reason: string;
+  command: string;
+  outcome: WaitOutcome;
+  output: string;
+}): string {
+  const o = w.outcome;
+  let what: string;
+  if (o.kind === "timedOut") {
+    what = `timed out after ${o.limitMinutes} minutes and was stopped`;
+  } else if (o.kind === "failed") {
+    what = `could not start: ${o.error}`;
+  } else if (o.code !== null) {
+    what = `exited with exit code ${o.code}`;
+  } else {
+    what = `was killed by ${o.signal ?? "a signal"}`;
+  }
+  const reason = typeof w.reason === "string" ? w.reason.trim() : "";
+  const head = reason ? `${reason}: the waited command ${what}.` : `The waited command ${what}.`;
+  const output = lastLines(w.output ?? "");
+  const shown = output ? `Last ${TAIL_LINES} lines of output:\n${output}` : "(no output)";
+  return `${head}\n\nCommand: ${w.command}\n\n${shown}\n\n(wake_when_done)`;
+}
