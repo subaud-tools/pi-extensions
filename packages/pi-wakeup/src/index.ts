@@ -93,10 +93,11 @@ function liveGroups(): Set<number> {
     live = new Set();
     store[LIVE_KEY] = live;
     const groups = live;
+    // pi is exiting: there is no later moment to escalate, so kill outright.
     process.once("exit", () => {
       for (const pid of groups) {
         try {
-          process.kill(-pid, "SIGTERM");
+          process.kill(-pid, "SIGKILL");
         } catch {
           // already gone
         }
