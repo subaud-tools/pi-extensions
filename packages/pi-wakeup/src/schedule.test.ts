@@ -1,7 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  appendTail,
   clampDelaySeconds,
+  clampLimitMinutes,
+  DEFAULT_LIMIT_MINUTES,
+  lastLines,
+  MAX_LIMIT_MINUTES,
+  MAX_TAIL_CHARS,
+  MIN_LIMIT_MINUTES,
+  TAIL_LINES,
+  waitMessage,
   decideDisplayMode,
   deliveryMode,
   formatCountdown,
@@ -154,5 +163,83 @@ test("pendingState: soonest first, RFC 3339 UTC with no milliseconds", () => {
         { fire_at: "2026-01-02T03:04:05Z", reason: "later" },
       ],
     },
+  );
+});
+
+// --- wake_when_done --------------------------------------------------------
+
+test("clampLimitMinutes: omitted or not a number is the 30-minute default", () => {
+  assert.equal(DEFAULT_LIMIT_MINUTES, 30);
+  assert.equal(clampLimitMinutes(undefined), 30);
+  assert.equal(clampLimitMinutes(Number.NaN), 30);
+  // @ts-expect-error — a bad type the schema might miss
+  assert.equal(clampLimitMinutes("10"), 30);
+});
+
+test("clampLimitMinutes: clamped to [1, 120] and floored", () => {
+  assert.equal(MIN_LIMIT_MINUTES, 1);
+  assert.equal(MAX_LIMIT_MINUTES, 120);
+  assert.equal(clampLimitMinutes(0), 1);
+  assert.equal(clampLimitMinutes(-5), 1);
+  assert.equal(clampLimitMinutes(0.5), 1);
+  assert.equal(clampLimitMinutes(500), 120);
+  assert.equal(clampLimitMinutes(Number.POSITIVE_INFINITY), 120);
+  assert.equal(clampLimitMinutes(12.9), 12);
+});
+
+test("appendTail + lastLines: keep only the last 20 lines across chunks", () => {
+  let tail = "";
+  for (let i = 1; i <= 50; i++) tail = appendTail(tail, `line ${i}\n`);
+  const lines = lastLines(tail).split("\n");
+  assert.equal(lines.length, TAIL_LINES);
+  assert.equal(lines[0], "line 31");
+  assert.equal(lines.at(-1), "line 50");
+});
+
+test("appendTail: a line split across chunks is joined, and a partial last line is kept", () => {
+  let tail = appendTail("", "hel");
+  tail = appendTail(tail, "lo\nwor");
+  assert.equal(lastLines(tail), "hello\nwor");
+});
+
+test("appendTail: memory stays bounded even for one huge line", () => {
+  const tail = appendTail("", "x".repeat(MAX_TAIL_CHARS * 3));
+  assert.ok(tail.length <= MAX_TAIL_CHARS);
+});
+
+test("lastLines: empty output is empty", () => {
+  assert.equal(lastLines(""), "");
+  assert.equal(lastLines("\n\n"), "");
+});
+
+test("waitMessage: an exit carries the reason, the command, the exit code and the output", () => {
+  const text = waitMessage({
+    reason: "PR checks",
+    command: "sh -c 'echo hi; exit 3'",
+    outcome: { kind: "exited", code: 3, signal: null },
+    output: "hi\n",
+  });
+  assert.match(text, /PR checks/);
+  assert.match(text, /sh -c 'echo hi; exit 3'/);
+  assert.match(text, /exit code 3/);
+  assert.match(text, /\nhi\n/);
+});
+
+test("waitMessage: a signal, a time limit, a start failure and no output each say so", () => {
+  assert.match(
+    waitMessage({ reason: "", command: "x", outcome: { kind: "exited", code: null, signal: "SIGTERM" }, output: "" }),
+    /killed by SIGTERM[\s\S]*\(no output\)/,
+  );
+  const timedOut = waitMessage({
+    reason: "deploy",
+    command: "aws cloudformation wait stack-update-complete",
+    outcome: { kind: "timedOut", limitMinutes: 30 },
+    output: "so far\n",
+  });
+  assert.match(timedOut, /timed out after 30 minutes/);
+  assert.match(timedOut, /so far/);
+  assert.match(
+    waitMessage({ reason: "r", command: "x", outcome: { kind: "failed", error: "spawn ENOENT" }, output: "" }),
+    /could not start[\s\S]*spawn ENOENT/,
   );
 });

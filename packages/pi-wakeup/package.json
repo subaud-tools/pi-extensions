@@ -1,7 +1,7 @@
 {
   "name": "pi-wakeup",
-  "version": "0.4.0",
-  "description": "schedule_wakeup / cancel_wakeup for the pi coding agent: session-local self-pacing, the pi analog of Claude Code's ScheduleWakeup dynamic mode.",
+  "version": "0.5.0",
+  "description": "schedule_wakeup / cancel_wakeup / wake_when_done for the pi coding agent: session-local self-pacing, the pi analog of Claude Code's ScheduleWakeup dynamic mode.",
   "type": "module",
   "license": "MIT",
   "repository": {

@@ -1,13 +1,23 @@
 # pi-wakeup
 
-A pi extension giving a running session two tools to pace itself — the pi analog of Claude Code's `ScheduleWakeup` in dynamic mode.
+A pi extension giving a running session three tools to pace itself — the pi analog of Claude Code's `ScheduleWakeup` in dynamic mode.
 
 ## Tools
 
 - **`schedule_wakeup(delay_seconds, prompt, reason?)`** — ask to be woken after a delay. When the timer fires, `prompt` is delivered back into the session: immediately as a steered turn if the session is idle, or queued as a `followUp` if a turn is already running. `delay_seconds` is clamped to `[60, 3600]`. Returns a wakeup id.
-- **`cancel_wakeup(id?)`** — cancel one pending wakeup by id, or every pending wakeup when the id is omitted.
+- **`wake_when_done(command, reason, limit_minutes?)`** — run a command that itself waits until something is done, in the background, and be woken the moment it exits. The command runs with the user's shell (`$SHELL -c`, else `/bin/sh -c`) in the session's directory, as a child process of pi in its own process group; the tool returns an id (`wait-N`) at once, so nothing in the session waits. When the command exits, the session is woken exactly as a timer wakes it (steered if idle, a `followUp` if busy) with the reason, the command, its exit code and the last 20 lines of its combined stdout and stderr (only a bounded tail is kept in memory). `limit_minutes` defaults to 30 and is clamped to `[1, 120]`; at the limit the process group is killed (`SIGTERM`, then `SIGKILL` if it lingers) and the wake says it timed out, with the output so far.
+- **`cancel_wakeup(id?)`** — cancel one pending wakeup or wait by id (a wait's command is killed), or every pending one when the id is omitted.
 
-Use it to re-check something without a human poking the session — a build that takes a few minutes, a remote queue, a rate-limit window — rather than busy-waiting.
+Use `wake_when_done` whenever a command can wait for the thing; use `schedule_wakeup` only when none can (a wait on a person, a rate-limit window). Commands that wait:
+
+| What the session waits on | The command |
+|---|---|
+| A pull request's checks or merge | `gh event listen --resource <PR URL> --event com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.state.changed.v1` |
+| A release or any other GitHub workflow run | `gh run watch <run> --exit-status` |
+| An AWS deploy | `aws cloudformation wait stack-update-complete --stack-name <stack>` (or its create or delete form) |
+| A long local test run | the test command itself |
+
+`gh event listen` reports only events after it attaches, so read the pull request's state once after starting the wait.
 
 ## Countdown
 
@@ -27,7 +37,7 @@ Every tmux / UI call is best-effort: a failure in a timer callback is caught and
 
 ## Design
 
-- **Session-local.** A wakeup is an in-process `setTimeout`, not a cron job. It lives and dies with the session, and survives `/reload`: the pending wakeups are handed to the reloaded extension, which re-arms each one for the time it had left. This is deliberate: subagents and pacing in pi are in-process (the muster-teammate shape is shelved), and cross-session scheduling is a different product (`cron` + `pi -p`), not this tool.
+- **Session-local.** A wakeup is an in-process `setTimeout`, not a cron job. It lives and dies with the session, and survives `/reload`: the pending wakeups are handed to the reloaded extension, which re-arms each one for the time it had left. A wait's command keeps running across `/reload` (the reloaded extension takes over its process and its time limit) and is killed when the session ends; if pi exits without ending the session, an exit hook kills it, so a waiting `gh` is never left behind. A wait is one more pending entry: it shows in the countdown and the state file below, with its time limit as the fire time. This is deliberate: subagents and pacing in pi are in-process (the muster-teammate shape is shelved), and cross-session scheduling is a different product (`cron` + `pi -p`), not this tool.
 - **Busy-gated delivery.** `agent_start` / `agent_settled` track whether a turn is running; delivery picks `steer` (idle) or `followUp` (busy) accordingly, so a wakeup never interrupts a turn in flight.
 - **Best-effort.** Every handler and the timer callback swallow-and-log on error — a missed wakeup must never take the session process down. The pure decisions (clamp, delivery mode, message shape) live in `src/schedule.ts` and are unit-tested with zero mocking; `src/index.ts` is the thin pi wiring, in the same split the guardrails package uses.
 - **Persistence.** Each schedule / fire / cancel is written with `pi.appendEntry` so the session transcript records the wakeup lifecycle.
@@ -39,7 +49,7 @@ Every tmux / UI call is best-effort: a failure in a timer callback is caught and
 
 ## Tests
 
-`node --test src/*.test.ts` — pure clamp/delivery/message logic plus the wired tool behavior (registration, idle-vs-busy delivery, clamp, cancel-one, cancel-all, a throwing `sendMessage` contained, shutdown cleanup) against a fake pi with an injectable timer.
+`node --test src/*.test.ts` — pure clamp/delivery/message logic plus the wired tool behavior (registration, idle-vs-busy delivery, clamp, cancel-one, cancel-all, a throwing `sendMessage` contained, shutdown cleanup) against a fake pi with an injectable timer. `wake_when_done`'s tests run real short commands (an exit code and output, a process group killed at its limit, cancel, shutdown, a reload handing a running command over).
 
 ## Install
 

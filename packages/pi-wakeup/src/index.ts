@@ -1,4 +1,4 @@
-// pi-wakeup — schedule_wakeup / cancel_wakeup tools.
+// pi-wakeup — schedule_wakeup / cancel_wakeup / wake_when_done tools.
 //
 // The pi analog of Claude Code's ScheduleWakeup in dynamic mode: a running
 // session can pace itself, asking to be woken after a delay to re-check
@@ -29,25 +29,150 @@
 // idle stop reads it, so a session waiting on a wakeup keeps the machine up.
 // The same set is announced on pi.events as `wakeup:pending` (see announce()),
 // which channels.tools reports to its servers.
+//
+// Waits: wake_when_done runs a command that itself waits for something (gh
+// event listen, gh run watch, aws cloudformation wait) as a background child
+// process in its own process group, and wakes the session through the same
+// deliver() a timer uses when it exits. A wait is one more pending entry: it
+// shows in the countdown, the state file and `wakeup:pending` with its time
+// limit as the fire time, and its limit is an ordinary timer that, on firing,
+// kills the group and wakes with "timed out". cancel_wakeup and session end
+// kill it; a /reload hands the live process to the new copy like a timer.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  appendTail,
   clampDelaySeconds,
+  clampLimitMinutes,
   decideDisplayMode,
   deliveryMode,
   formatCountdown,
   pendingState,
   stateDir as defaultStateDir,
+  waitMessage,
   wakeupMessage,
 } from "./schedule.ts";
-import type { PendingState } from "./schedule.ts";
+import type { PendingState, WaitOutcome } from "./schedule.ts";
+
+// A running wait's process and what it has said so far. The output and exit
+// listeners are attached once at spawn and write here, so a /reload can hand
+// the record to the new copy, which only swaps onEnd. An end with no onEnd
+// (in the reload gap) is kept in `ended` for the new copy to deliver.
+type Wait = {
+  command: string;
+  limitMinutes: number;
+  child: ChildProcess;
+  tail: string;
+  ended?: WaitOutcome;
+  onEnd?: (outcome: WaitOutcome) => void;
+};
 
 // fireAtMs is tracked per pending wakeup so the countdown display can derive
 // how long is left; it's the same value persisted in the wakeup_scheduled entry.
-type Pending = { prompt: string; reason: string; fireAtMs: number };
+// A wait's fireAtMs is its time limit.
+type Pending = { prompt: string; reason: string; fireAtMs: number; wait?: Wait };
+
+// After a wait's process exits, how long to wait for its output pipes to close
+// before waking anyway (a backgrounded grandchild can hold them open).
+const CLOSE_GRACE_MS = 1000;
+// After SIGTERM to a wait's process group, how long before SIGKILL.
+const KILL_GRACE_MS = 3000;
+
+// Process groups of waits still running anywhere in this process. One exit
+// hook, installed once across reloads, kills them if pi exits without a
+// session_shutdown, so a `gh event listen` is never orphaned.
+const LIVE_KEY = Symbol.for("pi-wakeup:live-waits");
+function liveGroups(): Set<number> {
+  const store = globalThis as Record<symbol, Set<number> | undefined>;
+  let live = store[LIVE_KEY];
+  if (!live) {
+    live = new Set();
+    store[LIVE_KEY] = live;
+    const groups = live;
+    process.once("exit", () => {
+      for (const pid of groups) {
+        try {
+          process.kill(-pid, "SIGTERM");
+        } catch {
+          // already gone
+        }
+      }
+    });
+  }
+  return live;
+}
+
+// Start a wait's command with the user's shell in its own process group,
+// collecting a bounded tail of stdout and stderr. Never throws: a spawn that
+// fails ends the wait with a "could not start" outcome instead.
+function startWait(command: string, limitMinutes: number, shell: string, cwd: string): Wait {
+  const wait = { command, limitMinutes, tail: "" } as Wait;
+  const end = (outcome: WaitOutcome) => {
+    if (wait.ended) return;
+    wait.ended = outcome;
+    if (wait.child?.pid) liveGroups().delete(wait.child.pid);
+    try {
+      wait.onEnd?.(outcome);
+    } catch {
+      // onEnd is guarded itself; nothing may escape a child-process callback.
+    }
+  };
+  try {
+    wait.child = spawn(shell, ["-c", command], {
+      cwd,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    wait.child = undefined as unknown as ChildProcess;
+    queueMicrotask(() => end({ kind: "failed", error: String(error) }));
+    return wait;
+  }
+  const child = wait.child;
+  if (child.pid) liveGroups().add(child.pid);
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.setEncoding("utf8");
+    stream?.on("data", (chunk: string) => {
+      wait.tail = appendTail(wait.tail, chunk);
+    });
+  }
+  child.on("error", (error) => end({ kind: "failed", error: String(error) }));
+  child.on("exit", (code, signal) => {
+    const t = setTimeout(() => end({ kind: "exited", code, signal }), CLOSE_GRACE_MS);
+    t.unref?.();
+  });
+  child.on("close", (code, signal) => end({ kind: "exited", code, signal }));
+  return wait;
+}
+
+// Stop a wait that is still running: SIGTERM to its whole group, SIGKILL a
+// moment later if it ignored that. Detaches onEnd first, so the exit wakes
+// nothing. Best-effort.
+function stopWait(wait: Wait): void {
+  wait.onEnd = undefined;
+  const pid = wait.child?.pid;
+  if (wait.ended || !pid) return;
+  const kill = (signal: NodeJS.Signals) => {
+    try {
+      process.kill(-pid, signal);
+    } catch {
+      try {
+        wait.child.kill(signal);
+      } catch {
+        // already gone
+      }
+    }
+  };
+  kill("SIGTERM");
+  const t = setTimeout(() => {
+    if (!wait.ended) kill("SIGKILL");
+  }, KILL_GRACE_MS);
+  t.unref?.();
+}
 
 // Where a shutdown for /reload leaves the pending wakeups (and the id counter,
 // so new ids don't collide) for the freshly loaded copy to pick up.
@@ -76,6 +201,13 @@ export type Deps = {
   stateDir?: string;
 };
 
+// The user's shell for a wait's command: $SHELL when it is an absolute path,
+// else /bin/sh.
+function userShell(env: NodeJS.ProcessEnv): string {
+  const shell = env.SHELL;
+  return shell && shell.startsWith("/") ? shell : "/bin/sh";
+}
+
 const SCHEDULE_PARAMS = {
   type: "object",
   properties: {
@@ -95,12 +227,32 @@ const SCHEDULE_PARAMS = {
   required: ["delay_seconds", "prompt"],
 };
 
+const WAIT_PARAMS = {
+  type: "object",
+  properties: {
+    command: {
+      type: "string",
+      description:
+        "A shell command that waits until the thing is done and then exits, such as `gh run watch <run> --exit-status` or `gh event listen --resource <PR URL> --event ...`. Runs with your shell in this session's directory.",
+    },
+    reason: {
+      type: "string",
+      description: "One short line on what you are waiting for. Shown in the countdown and with the wake.",
+    },
+    limit_minutes: {
+      type: "number",
+      description: "Stop the command and wake with \"timed out\" after this many minutes. Default 30, clamped to [1, 120].",
+    },
+  },
+  required: ["command", "reason"],
+};
+
 const CANCEL_PARAMS = {
   type: "object",
   properties: {
     id: {
       type: "string",
-      description: "The wakeup id to cancel. Omit to cancel every pending wakeup.",
+      description: "The wakeup or wait id to cancel. Omit to cancel every pending wakeup and wait.",
     },
   },
 };
@@ -336,10 +488,45 @@ export function createWakeup(pi: any, deps: Deps = {}): void {
     const handle = timers.get(id);
     if (handle !== undefined) clearTimer(handle);
     timers.delete(id);
+    // A wait still running is stopped; one that ended is left alone.
+    const wait = pending.get(id)?.wait;
+    if (wait) stopWait(wait);
     pending.delete(id);
   }
 
-  function deliver(id: string): void {
+  // A wait's command ended: wake with how it ended and the last lines it said.
+  function finishWait(id: string, outcome: WaitOutcome): void {
+    const w = pending.get(id);
+    if (!w?.wait) return;
+    deliver(id, waitMessage({ reason: w.reason, command: w.wait.command, outcome, output: w.wait.tail }));
+  }
+
+  // A wait ran past its limit: wake with "timed out" and the output so far;
+  // deliver() forgets it, which kills the process group.
+  function timeOutWait(id: string): void {
+    const w = pending.get(id);
+    if (!w?.wait) return;
+    const outcome: WaitOutcome = { kind: "timedOut", limitMinutes: w.wait.limitMinutes };
+    deliver(id, waitMessage({ reason: w.reason, command: w.wait.command, outcome, output: w.wait.tail }));
+  }
+
+  // Watch a wait from this copy: its end wakes the session, and its limit
+  // timer is armed for the time left. A wait that ended in a reload gap
+  // wakes now.
+  function adoptWait(id: string, w: Pending): void {
+    const wait = w.wait!;
+    wait.onEnd = (outcome) => {
+      try {
+        finishWait(id, outcome);
+      } catch (error) {
+        log(`finishing ${id} failed: ${String(error)}`);
+      }
+    };
+    timers.set(id, setTimer(() => timeOutWait(id), Math.max(0, w.fireAtMs - now())));
+    if (wait.ended) wait.onEnd(wait.ended);
+  }
+
+  function deliver(id: string, content?: string): void {
     const w = pending.get(id);
     if (!w) return;
     // Remove BEFORE delivering: one-shot, and a throw in sendMessage must not
@@ -362,7 +549,7 @@ export function createWakeup(pi: any, deps: Deps = {}): void {
     }
     try {
       pi.sendMessage(
-        { content: wakeupMessage(w.prompt, w.reason), customType: "wakeup", display: true },
+        { content: content ?? wakeupMessage(w.prompt, w.reason), customType: "wakeup", display: true },
         { triggerTurn: true, deliverAs: deliveryMode(idle) },
       );
     } catch (error) {
@@ -383,7 +570,7 @@ export function createWakeup(pi: any, deps: Deps = {}): void {
       return;
     }
     try {
-      pi.appendEntry?.("wakeup_fired", { id, reason: w.reason });
+      pi.appendEntry?.("wakeup_fired", { id, reason: w.reason, ...(w.wait ? { wait: true } : {}) });
     } catch {
       // best-effort persistence
     }
@@ -402,21 +589,33 @@ export function createWakeup(pi: any, deps: Deps = {}): void {
     const store = globalThis as Record<symbol, Handoff | undefined>;
     const handoff = event?.reason === "reload" ? store[HANDOFF_KEY] : undefined;
     delete store[HANDOFF_KEY];
+    const adopted: Array<[string, Pending]> = [];
     if (handoff) {
       counter = handoff.counter;
       for (const [id, w] of handoff.pending) {
         pending.set(id, w);
-        timers.set(id, setTimer(() => deliver(id), Math.max(0, w.fireAtMs - now())));
+        if (w.wait) adopted.push([id, w]);
+        else timers.set(id, setTimer(() => deliver(id), Math.max(0, w.fireAtMs - now())));
       }
     }
     // Shows the re-armed wakeups, or clears any stale display.
     syncDisplay();
     // Writes the re-armed wakeups, or removes a file a crashed run left behind.
     writeState();
+    // Waits last: one that ended in the reload gap wakes (and leaves) now.
+    for (const [id, w] of adopted) adoptWait(id, w);
   });
   pi.on("session_shutdown", (event: any) => {
-    if (event?.reason === "reload") {
+    const reload = event?.reason === "reload";
+    if (reload) {
       (globalThis as Record<symbol, Handoff | undefined>)[HANDOFF_KEY] = { counter, pending: [...pending] };
+    }
+    // A reload keeps each wait's process running for the new copy, detached
+    // from this one; any other end stops it.
+    for (const w of pending.values()) {
+      if (!w.wait) continue;
+      if (reload) w.wait.onEnd = undefined;
+      else stopWait(w.wait);
     }
     for (const handle of timers.values()) clearTimer(handle);
     timers.clear();
@@ -471,11 +670,64 @@ export function createWakeup(pi: any, deps: Deps = {}): void {
   });
 
   pi.registerTool({
+    name: "wake_when_done",
+    label: "Wake When Done",
+    description:
+      "Run a command that waits until something is done (a PR's checks or merge: `gh event listen --resource <PR URL> --event ...`; a workflow run: `gh run watch <run> --exit-status`; a deploy: `aws cloudformation wait ...`) in the background, and be woken the moment it exits with its exit code and last 20 lines of output (steered immediately if idle, queued after the current turn if busy). Returns an id at once; nothing waits in the session. At the time limit (default 30 minutes, at most 120) the command is stopped and the wake says timed out. cancel_wakeup stops it.",
+    promptSnippet: "wake_when_done(command, reason, limit_minutes?) — run a waiting command in the background; wake when it exits",
+    parameters: WAIT_PARAMS,
+    async execute(
+      _id: string,
+      params: { command: string; reason: string; limit_minutes?: number },
+      _signal: unknown,
+      _onUpdate: unknown,
+      execCtx: any,
+    ) {
+      if (execCtx) ctx = execCtx;
+      const command = typeof params.command === "string" ? params.command.trim() : "";
+      if (!command) {
+        return { content: [{ type: "text", text: "wake_when_done needs a command." }], isError: true };
+      }
+      const reason = typeof params.reason === "string" ? params.reason : "";
+      const limitMinutes = clampLimitMinutes(params.limit_minutes);
+      let cwd = process.cwd();
+      try {
+        if (typeof ctx?.cwd === "string" && ctx.cwd) cwd = ctx.cwd;
+      } catch {
+        // a stale ctx: the process's directory
+      }
+      counter += 1;
+      const id = `wait-${counter}`;
+      const fireAtMs = now() + limitMinutes * 60_000;
+      const wait = startWait(command, limitMinutes, userShell(env), cwd);
+      const w: Pending = { prompt: "", reason, fireAtMs, wait };
+      pending.set(id, w);
+      try {
+        pi.appendEntry?.("wait_started", { id, command, reason, limitMinutes, fireAtMs });
+      } catch {
+        // best-effort persistence
+      }
+      syncDisplay();
+      writeState();
+      adoptWait(id, w);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Started ${id}: you will be woken when it exits, or in ${limitMinutes} minutes if it has not (then it is stopped).`,
+          },
+        ],
+        details: { id, limitMinutes, pid: wait.child?.pid },
+      };
+    },
+  });
+
+  pi.registerTool({
     name: "cancel_wakeup",
     label: "Cancel Wakeup",
     description:
-      "Cancel a pending wakeup by id, or omit the id to cancel every pending wakeup in this session.",
-    promptSnippet: "cancel_wakeup(id?) — cancel a pending wakeup, or all of them",
+      "Cancel a pending wakeup or wait (wake_when_done; its command is stopped) by id, or omit the id to cancel every pending wakeup and wait in this session.",
+    promptSnippet: "cancel_wakeup(id?) — cancel a pending wakeup or wait, or all of them",
     parameters: CANCEL_PARAMS,
     async execute(_id: string, params: { id?: string }) {
       if (params && typeof params.id === "string" && params.id) {
