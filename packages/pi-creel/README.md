@@ -5,7 +5,7 @@
 
 When the model needs a secret, it calls `request_secret` instead of asking the
 user to paste one into the transcript. The tool opens a masked
-`tmux display-popup` running the [`creel`](https://tackle.tools) binary; the
+`tmux display-popup` running the [`creel`](https://creel.subaud.tools) binary; the
 user pastes once, and the value goes straight from the popup into the target
 `.env`. The pi process — and therefore the model — receives only a status token
 (`added` / `updated` / `cancelled` / `error`), never the value.
