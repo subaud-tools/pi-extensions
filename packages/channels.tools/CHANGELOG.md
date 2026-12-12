@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0
+
+- While a turn or a background agent is working, the `activity` report `{"event":"activity","working":true}` is sent again every 5 minutes (`HEARTBEAT_MS`), so a server can tell a long turn from a session that went quiet. The beat starts when the session turns working, stops when it turns idle, and is cleared at `session_shutdown`. A change still reports at once; tool calls send nothing extra.
+
 ## 0.7.0
 
 - `PI_CHANNELS_ONLY` in the session's environment, a comma-separated list of channel names as `channels.json` keys them, connects only those channels. It applies after the global and project files merge; a name with no entry is ignored. Unset or blank loads every channel, as before.

@@ -4,7 +4,7 @@ import type { ChannelServerDef } from "./config.ts";
 import { ConnectionManager } from "./connection.ts";
 import type { Connection } from "./connection.ts";
 import { createWake } from "./wake.ts";
-import { createActivity } from "./activity.ts";
+import { createActivity, HEARTBEAT_MS } from "./activity.ts";
 import { normalizeSchema, resolveToolNames, toTextContent } from "./tools.ts";
 
 type Deps = {
@@ -160,7 +160,10 @@ export function createExtension(pi: any, deps: Deps = {}): void {
   // background agent is running), sent to every connected server on each
   // change, and to every server each time one connects (session_start and a
   // retry reconnect), so a server that restarted or came up late still knows.
-  const activity = createActivity(() => reportActivity(manager.connections()));
+  const activity = createActivity(() => reportActivity(manager.connections()), {
+    every: HEARTBEAT_MS,
+    send: () => reportActivity(manager.connections()),
+  });
   function reportActivity(connections: Connection[]): void {
     for (const c of connections) manager.report(c.name, { event: "activity", working: activity.working() });
   }
@@ -478,6 +481,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
     activity.turnSettled();
   });
   pi.on("session_shutdown", async () => {
+    activity.stop();
     if (following) {
       // A child's end leaves the owner's connections as they are.
       registry.followers.delete(follow);

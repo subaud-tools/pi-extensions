@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { createActivity } from "./activity.ts";
+import { createActivity, HEARTBEAT_MS } from "./activity.ts";
 
 function harness() {
   const changes: boolean[] = [];
@@ -57,4 +57,63 @@ test("a repeated or unknown event, or one with no string id, changes nothing", (
   activity.backgroundEnded({ id: "a1" });
   activity.turnSettled();
   assert.deepEqual(changes, [true, false]);
+});
+
+function beating() {
+  mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  let beats = 0;
+  const activity = createActivity(() => {}, { every: HEARTBEAT_MS, send: () => { beats++; } });
+  return { activity, beats: () => beats };
+}
+
+test("beats while working", () => {
+  const { activity, beats } = beating();
+  try {
+    activity.turnStarted();
+    mock.timers.tick(15 * 60_000);
+    assert.equal(beats(), 3);
+    activity.stop();
+  } finally { mock.timers.reset(); }
+});
+
+test("no beat while idle", () => {
+  const { activity, beats } = beating();
+  try {
+    mock.timers.tick(30 * 60_000);
+    assert.equal(beats(), 0);
+    activity.stop();
+  } finally { mock.timers.reset(); }
+});
+
+test("a background agent keeps the beat after the turn ends", () => {
+  const { activity, beats } = beating();
+  try {
+    activity.turnStarted();
+    activity.backgroundStarted({ id: "a1" });
+    activity.turnSettled();
+    mock.timers.tick(10 * 60_000);
+    assert.equal(beats(), 2);
+    activity.stop();
+  } finally { mock.timers.reset(); }
+});
+
+test("the beat stops at settle", () => {
+  const { activity, beats } = beating();
+  try {
+    activity.turnStarted();
+    mock.timers.tick(5 * 60_000);
+    activity.turnSettled();
+    mock.timers.tick(30 * 60_000);
+    assert.equal(beats(), 1);
+  } finally { mock.timers.reset(); }
+});
+
+test("stop ends the beat while still working", () => {
+  const { activity, beats } = beating();
+  try {
+    activity.turnStarted();
+    activity.stop();
+    mock.timers.tick(30 * 60_000);
+    assert.equal(beats(), 0);
+  } finally { mock.timers.reset(); }
 });
