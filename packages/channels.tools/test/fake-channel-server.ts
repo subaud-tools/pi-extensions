@@ -20,6 +20,9 @@
 //                            every notifications/channels/report received
 //   FAKE_SPAWN_LOG=file   → append one line per process start, so a test can
 //                            count how many servers were spawned
+//   FAKE_ADD_TOOL_AFTER_MS=n → after n ms, add the tool FAKE_ADDED_TOOL
+//                            (default fake_added) to tools/list and send
+//                            notifications/tools/list_changed
 import { appendFileSync } from "node:fs";
 
 if (process.env.FAKE_SPAWN_LOG) appendFileSync(process.env.FAKE_SPAWN_LOG, `${process.pid}\n`);
@@ -45,6 +48,12 @@ function send(msg: unknown): void {
 }
 
 const reports: unknown[] = [];
+const toolNames = [process.env.FAKE_TOOL_NAME ?? "fake_status"];
+const toolDef = (name: string) => ({
+  name,
+  description: "Report fake status",
+  inputSchema: { $schema: "http://json-schema.org/draft-07/schema#", type: "object", properties: {}, additionalProperties: false },
+});
 
 function handle(msg: Record<string, unknown>): void {
   if (msg.method === "notifications/channels/report") {
@@ -71,17 +80,7 @@ function handle(msg: Record<string, unknown>): void {
     return;
   }
   if (msg.method === "tools/list") {
-    send({
-      jsonrpc: "2.0",
-      id: msg.id,
-      result: {
-        tools: [{
-          name: process.env.FAKE_TOOL_NAME ?? "fake_status",
-          description: "Report fake status",
-          inputSchema: { $schema: "http://json-schema.org/draft-07/schema#", type: "object", properties: {}, additionalProperties: false },
-        }],
-      },
-    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { tools: toolNames.map(toolDef) } });
     return;
   }
   if (msg.method === "tools/call") {
@@ -119,6 +118,14 @@ if (pushAfter > 0) {
       } },
     });
   }, pushAfter);
+}
+
+const addToolAfter = Number(process.env.FAKE_ADD_TOOL_AFTER_MS ?? 0);
+if (addToolAfter > 0) {
+  setTimeout(() => {
+    toolNames.push(process.env.FAKE_ADDED_TOOL ?? "fake_added");
+    send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+  }, addToolAfter);
 }
 
 const exitAfter = Number(process.env.FAKE_EXIT_AFTER_MS ?? 0);

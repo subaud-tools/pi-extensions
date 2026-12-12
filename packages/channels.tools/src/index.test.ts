@@ -624,6 +624,29 @@ test("a channel that reconnects via retry gets its tools re-registered (F1)", as
   }
 });
 
+test("a tool a server adds with tools/list_changed is registered for the session and a child session, and callable", async () => {
+  const parent = fakePi("parent-session");
+  const child = fakePi("child-session");
+  const defs = () => ({ fake: { command: process.execPath, args: [FAKE], env: { FAKE_ADD_TOOL_AFTER_MS: "300" } } });
+  createExtension(parent.pi as never, { env: { ...process.env }, loadConfig: defs });
+  createExtension(child.pi as never, { env: { ...process.env }, loadConfig: defs });
+  try {
+    await parent.fire("session_start", { reason: "startup" });
+    await child.fire("session_start", { reason: "startup" });
+    assert.ok(!parent.tools.has("fake_added"), "not registered before the server adds it");
+    await new Promise((r) => setTimeout(r, 700));
+    for (const s of [parent, child]) {
+      const tool = s.tools.get("fake_added");
+      assert.ok(tool && s.tools.has("fake_status"), `registered: ${s.registered.join(", ")}`);
+      const result = (await tool!.execute("c", {})) as { content: Array<{ text: string }> };
+      assert.deepEqual(result.content, [{ type: "text", text: "fake ok" }]);
+    }
+  } finally {
+    await child.fire("session_shutdown");
+    await parent.fire("session_shutdown");
+  }
+});
+
 test("stale tools are dropped from the active set when unregisterTool is unavailable (F5)", async () => {
   const { pi, fire, tools } = fakePi();
   (pi as { unregisterTool?: unknown }).unregisterTool = undefined;

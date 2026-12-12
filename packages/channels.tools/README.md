@@ -112,7 +112,8 @@ over stdio** (no `Content-Length` framing, no network, no ports).
    events one push represents in `meta.count`.
 3. **Tools** — servers may expose tools (name, description, JSON-schema
    input). The client registers them with pi and proxies invocations via
-   `tools/call`.
+   `tools/call`. A server that sends `notifications/tools/list_changed` has
+   its tools listed again and registered anew, callable on the next turn.
 4. **Shutdown** — SIGTERM on session end (SIGKILL after a grace period).
 
 The reference server in [`examples/file-channel.js`](examples/file-channel.js)

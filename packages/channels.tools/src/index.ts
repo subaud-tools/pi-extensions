@@ -97,6 +97,18 @@ export function createExtension(pi: any, deps: Deps = {}): void {
       reportWakeups(connections);
       for (const f of registry.followers) f(connections);
     },
+    // A server that changed its tool list (diazo adds its tools when a folder
+    // is opened): register the new list here and in every child session, so
+    // the tools are callable on the next turn. A tool the new list lacks is
+    // dropped from the active set as on any re-register.
+    onToolsChanged: (connections) => {
+      try {
+        registerTools(connections);
+      } catch (error) {
+        log(`re-registering tools after a server changed its tool list failed: ${String(error)}`);
+      }
+      for (const f of registry.followers) f(connections);
+    },
     ...(deps.retryBaseMs !== undefined ? { retryBaseMs: deps.retryBaseMs } : {}),
     ...(deps.retryMaxMs !== undefined ? { retryMaxMs: deps.retryMaxMs } : {}),
   });

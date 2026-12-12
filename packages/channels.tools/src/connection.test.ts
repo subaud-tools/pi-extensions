@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { ConnectionManager } from "./connection.ts";
+import type { Connection } from "./connection.ts";
 import { fakeSharedChannel } from "../test/fake-shared-channel.ts";
 import type { ChannelEvent } from "./envelope.ts";
 
@@ -18,7 +19,12 @@ async function identityOf(conn: { client: { request(m: string, p: unknown): Prom
   return result.content[0].text;
 }
 
-function manager(overrides: { retryBaseMs?: number; retryMaxMs?: number; env?: NodeJS.ProcessEnv } = {}) {
+function manager(overrides: {
+  retryBaseMs?: number;
+  retryMaxMs?: number;
+  env?: NodeJS.ProcessEnv;
+  onToolsChanged?: (connections: Connection[]) => void;
+} = {}) {
   const events: ChannelEvent[] = [];
   const statuses: string[] = [];
   const logs: string[] = [];
@@ -411,6 +417,24 @@ test("report sends notifications/channels/report to the named server only", asyn
   assert.equal(await text("other"), "reports:[]");
   assert.ok(logs.some((l) => /nobody/.test(l)), `a report to a server that is not live is logged, got: ${logs.join(" | ")}`);
   await mgr.closeAll();
+});
+
+test("a server that sends tools/list_changed has its tools listed again and onToolsChanged fires", async () => {
+  const changed: string[][] = [];
+  const { mgr } = manager({
+    onToolsChanged: (conns) => changed.push(conns.flatMap((c) => c.tools.map((t) => `${c.name}:${t.name}`))),
+  });
+  try {
+    await mgr.connectAll({
+      fake: { command: process.execPath, args: [FAKE], env: { FAKE_ADD_TOOL_AFTER_MS: "50" } },
+      other: { command: process.execPath, args: [FAKE] },
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual(mgr.connections().find((c) => c.name === "fake")!.tools.map((t) => t.name), ["fake_status", "fake_added"]);
+    assert.deepEqual(changed, [["fake:fake_status", "fake:fake_added", "other:fake_status"]]);
+  } finally {
+    await mgr.closeAll();
+  }
 });
 
 test("a shared channel that closes the connection during tools/list is not taken as live, and is reconnected with its tools", async () => {

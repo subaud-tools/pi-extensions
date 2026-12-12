@@ -19,6 +19,9 @@ export const CHANNEL_NOTIFICATION = "notifications/claude/channel";
 // and wakeups, the session's pending wake-ups (pi-wakeup's `fire_at` times,
 // soonest first, empty when none), sent the same way.
 export const REPORT_NOTIFICATION = "notifications/channels/report";
+// MCP's notice that a server's tool list changed. A shared channel sends it on
+// one session's connection, so it concerns only this session.
+export const TOOLS_CHANGED_NOTIFICATION = "notifications/tools/list_changed";
 
 export type Report =
   | { event: "held" | "landed" | "turn_ended"; report: string }
@@ -141,6 +144,10 @@ type ManagerOpts = {
   // "healthy-looking but deaf channel" failure this component exists to
   // avoid.
   onConnected?: (connections: Connection[]) => void;
+  // Fired after a live connection's server sent tools/list_changed and its
+  // tools were listed again, with the up-to-date connections, so the caller
+  // registers the new list.
+  onToolsChanged?: (connections: Connection[]) => void;
   // Test seams only: production always uses the real RETRY_BASE_MS/
   // RETRY_MAX_MS. Overriding lets tests exercise the retry path (including
   // onConnected above) without waiting out a real 30s backoff.
@@ -529,6 +536,24 @@ export class ConnectionManager {
       transport.close();
       return undefined;
     }
+
+    // Each tools/list_changed lists the tools again; only the newest answer
+    // is kept, so two notices in quick succession cannot leave the older list.
+    let listing = 0;
+    client.onNotification((method) => {
+      if (method !== TOOLS_CHANGED_NOTIFICATION) return;
+      const mine = ++listing;
+      client.request("tools/list", {})
+        .then((listed) => {
+          const entry = this.live.get(name);
+          if (mine !== listing || gen !== this.generation || entry?.conn !== conn) return;
+          conn.tools = (listed as { tools?: McpToolDef[] }).tools ?? [];
+          this.opts.onToolsChanged?.(this.connections());
+        })
+        .catch((error) => {
+          this.opts.log(`channel ${name}: tools/list after tools/list_changed failed: ${String(error)}`);
+        });
+    });
 
     client.onNotification((method, params) => {
       if (method !== CHANNEL_NOTIFICATION) return;
