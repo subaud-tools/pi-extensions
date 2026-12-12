@@ -1,6 +1,6 @@
 # pi-casebook
 
-A [pi coding agent](https://github.com/earendil-works/pi-coding-agent) extension that connects your pi sessions to [casebook](https://casebook.tools).
+A [pi coding agent](https://github.com/earendil-works/pi-coding-agent) extension that connects your pi sessions to [casebook](https://casebook.subaud.tools).
 
 ## What it does
 
@@ -11,7 +11,7 @@ A [pi coding agent](https://github.com/earendil-works/pi-coding-agent) extension
 
 ## Requirements
 
-The `casebook` binary must be installed. Install it from [casebook.tools](https://casebook.tools), or with [kempt](https://kempt.tools) from the manifest at `cmd/casebook/kempt.toml` in [subaud-tools/casebook](https://github.com/subaud-tools/casebook).
+The `casebook` binary must be installed. Install it from [casebook.subaud.tools](https://casebook.subaud.tools), or with [kempt](https://kempt.subaud.tools) from the manifest at `cmd/casebook/kempt.toml` in [subaud-tools/casebook](https://github.com/subaud-tools/casebook).
 
 ## Inert without the binary
 

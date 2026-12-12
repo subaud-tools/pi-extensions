@@ -1,10 +1,10 @@
 {
   "name": "channels.tools",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Channels for the pi coding agent: connect channel servers that push events into a live session — wake it when idle, queue when busy — and proxy their tools. A client for the claude/channel convention.",
   "type": "module",
   "license": "MIT",
-  "homepage": "https://channels.tools",
+  "homepage": "https://channels.subaud.tools",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/subaud-tools/pi-extensions.git",

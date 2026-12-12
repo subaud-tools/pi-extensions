@@ -1,6 +1,6 @@
 # pi-auto-reload
 
-Reloads a [pi](https://github.com/earendil-works/pi) session automatically, when it is idle, after the installed pi packages change on disk. That covers updates from `pi update`, `pi install`, or a tool that manages pi packages for you, such as kempt. It also reloads when the program behind a [channels.tools](https://channels.tools) channel server is upgraded, so the session restarts that server on the new version.
+Reloads a [pi](https://github.com/earendil-works/pi) session automatically, when it is idle, after the installed pi packages change on disk. That covers updates from `pi update`, `pi install`, or a tool that manages pi packages for you, such as kempt. It also reloads when the program behind a [channels.tools](https://channels.subaud.tools) channel server is upgraded, so the session restarts that server on the new version.
 
 ## Why
 

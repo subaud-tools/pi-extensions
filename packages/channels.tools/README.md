@@ -11,7 +11,7 @@ machine that can speak the (simple) protocol below can drive an agent
 session. Servers are subprocesses the session itself spawns from your config;
 nothing listens on a network.
 
-Site: [channels.tools](https://channels.tools)
+Site: [channels.subaud.tools](https://channels.subaud.tools)
 
 
 **One-shot runs.** In pi's `print` and `json` modes (`pi -p`, `pi --mode json`) a channel event is logged, not delivered: a wake would start a turn beside the run's single prompt, and pi would refuse that prompt ("Agent is already processing a prompt"). The channels' tools stay available. Interactive (`tui`) and `rpc` sessions wake as usual.
@@ -45,7 +45,7 @@ again at once (it starts the replacement) and reconnects; after that, a
 dropped connection is retried with backoff like a crashed server.
 An entry without the key is spawned over stdio as before.
 
-Real-world servers: [muster](https://muster.tools) (`muster channel`, a
+Real-world servers: [muster](https://muster.subaud.tools) (`muster channel`, a
 multi-agent mail bus) and galley (`galley channel`, document review) both
 speak this protocol.
 
