@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0
+
+- A server that sends MCP's `notifications/tools/list_changed` on a live connection has its tools listed again (`tools/list` on that connection), and the new list is registered for the session and for the subagent sessions following its connections, so new tools are callable on the agent's next turn. A tool the new list lacks is dropped from the active set, as on any re-register. When notices come close together, only the newest list is kept. A shared channel's notice concerns only the session on that connection.
+
 ## 0.8.0
 
 - While a turn or a background agent is working, the `activity` report `{"event":"activity","working":true}` is sent again every 5 minutes (`HEARTBEAT_MS`), so a server can tell a long turn from a session that went quiet. The beat starts when the session turns working, stops when it turns idle, and is cleared at `session_shutdown`. A change still reports at once; tool calls send nothing extra.
