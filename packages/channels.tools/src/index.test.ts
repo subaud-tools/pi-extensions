@@ -647,12 +647,12 @@ test("a tool a server adds with tools/list_changed is registered for the session
   }
 });
 
-test("stale tools are dropped from the active set when unregisterTool is unavailable (F5)", async () => {
+test("stale tools leave the active set and become callable again on reconnect without unregisterTool", async () => {
   const { pi, fire, tools } = fakePi();
   (pi as { unregisterTool?: unknown }).unregisterTool = undefined;
-  const activeToolsCalls: string[][] = [];
-  pi.getActiveTools = () => ["bash", "read", "fake_status"];
-  pi.setActiveTools = (names: string[]) => { activeToolsCalls.push(names); };
+  let active = ["bash", "read", "fake_status"];
+  pi.getActiveTools = () => active;
+  pi.setActiveTools = (names: string[]) => { active = names; };
   let channelConfigured = true;
   createExtension(pi as never, {
     env: {},
@@ -668,11 +668,16 @@ test("stale tools are dropped from the active set when unregisterTool is unavail
   channelConfigured = false;
   await fire("session_start", { reason: "resume" });
   await new Promise((r) => setTimeout(r, 100));
-  assert.ok(
-    activeToolsCalls.some((names) => !names.includes("fake_status")),
-    `expected setActiveTools to be called without fake_status, got: ${JSON.stringify(activeToolsCalls)}`,
-  );
-  await fire("session_shutdown");
+  assert.deepEqual(active, ["bash", "read"]);
+  channelConfigured = true;
+  await fire("session_start", { reason: "resume" });
+  try {
+    assert.deepEqual(active, ["bash", "read", "fake_status"]);
+    const result = await tools.get("fake_status")!.execute("c", {}) as { content: unknown };
+    assert.deepEqual(result.content, [{ type: "text", text: "fake ok" }]);
+  } finally {
+    await fire("session_shutdown");
+  }
 });
 
 test("a registerTool failure during session_start does not block the mail gate from opening", async () => {

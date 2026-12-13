@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2
+
+- When a channel reconnects, its tools become available again without restarting the session. Tools that were already inactive stay inactive.
+
 ## 0.9.1
 
 - The package's homepage and README name the site at its new address, channels.subaud.tools (channels.tools redirects there). The package name stays `channels.tools`.
