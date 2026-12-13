@@ -262,6 +262,8 @@ export function createExtension(pi: any, deps: Deps = {}): void {
       }
     | undefined;
   const registeredNames = new Set<string>();
+  // Pi retains inactive definitions. Replacing one does not activate it.
+  const deactivated = new Set<string>();
   // Every name this extension has EVER registered, never cleared. pi 0.84.4
   // has no working unregisterTool, so getAllTools() keeps returning our own
   // prior registrations across reload/resume/fork. Without excluding them from
@@ -326,7 +328,9 @@ export function createExtension(pi: any, deps: Deps = {}): void {
     if (stillStale.length > 0) {
       try {
         const active: string[] = pi.getActiveTools?.() ?? [];
-        pi.setActiveTools?.(active.filter((name: string) => !stillStale.includes(name)));
+        const removed = active.filter((name) => stillStale.includes(name));
+        pi.setActiveTools?.(active.filter((name) => !stillStale.includes(name)));
+        for (const name of removed) deactivated.add(name);
       } catch (error) {
         log(`failed to drop stale tools from the active set: ${String(error)}`);
       }
@@ -384,6 +388,13 @@ export function createExtension(pi: any, deps: Deps = {}): void {
           return { content: mapped.content, details: { server: entry.server } };
         },
       });
+    }
+
+    // Restore only tools we took out, preserving the current session's other choices.
+    const returning = [...deactivated].filter((name) => stillPresent.has(name));
+    if (returning.length > 0) {
+      pi.setActiveTools([...new Set([...pi.getActiveTools(), ...returning])]);
+      for (const name of returning) deactivated.delete(name);
     }
   }
 
