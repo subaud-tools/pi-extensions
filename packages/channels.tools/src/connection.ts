@@ -7,6 +7,7 @@ import { JsonRpcClient } from "./client.ts";
 import type { ChannelServerDef } from "./config.ts";
 import type { ChannelEvent } from "./envelope.ts";
 import { spawnEnv } from "./identity.ts";
+import type { Waiting } from "./waiting.ts";
 
 export const CHANNEL_CAPABILITY = "claude/channel";
 export const CHANNEL_NOTIFICATION = "notifications/claude/channel";
@@ -17,7 +18,10 @@ export const CHANNEL_NOTIFICATION = "notifications/claude/channel";
 // activity, sent to every server: whether the session is working (a turn or a
 // background agent is running), on each change and each time it connects;
 // and wakeups, the session's pending wake-ups (pi-wakeup's `fire_at` times,
-// soonest first, empty when none), sent the same way.
+// soonest first, empty when none), sent the same way; and waiting, what the
+// session waits on (the tool it is in, or the provider error its run stopped
+// on, {} for nothing; see waiting.ts), sent the same way. A server that does
+// not know an event ignores it.
 export const REPORT_NOTIFICATION = "notifications/channels/report";
 // MCP's notice that a server's tool list changed. A shared channel sends it on
 // one session's connection, so it concerns only this session.
@@ -26,7 +30,8 @@ export const TOOLS_CHANGED_NOTIFICATION = "notifications/tools/list_changed";
 export type Report =
   | { event: "held" | "landed" | "turn_ended"; report: string }
   | { event: "activity"; working: boolean }
-  | { event: "wakeups"; wakeups: Array<{ fire_at: string }> };
+  | { event: "wakeups"; wakeups: Array<{ fire_at: string }> }
+  | { event: "waiting"; waiting: Waiting };
 
 const PROTOCOL_VERSION = "2025-06-18";
 const RETRY_BASE_MS = 30_000;

@@ -5,6 +5,7 @@ import { ConnectionManager } from "./connection.ts";
 import type { Connection } from "./connection.ts";
 import { createWake } from "./wake.ts";
 import { createActivity, HEARTBEAT_MS } from "./activity.ts";
+import { createWaiting } from "./waiting.ts";
 import { normalizeSchema, resolveToolNames, toTextContent } from "./tools.ts";
 
 type Deps = {
@@ -95,6 +96,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
       }
       reportActivity(connections);
       reportWakeups(connections);
+      reportWaiting(connections);
       for (const f of registry.followers) f(connections);
     },
     // A server that changed its tool list (diazo adds its tools when a folder
@@ -182,6 +184,17 @@ export function createExtension(pi: any, deps: Deps = {}): void {
   pi.events?.on?.("subagents:started", (data: unknown) => activity.backgroundStarted(data));
   pi.events?.on?.("subagents:completed", (data: unknown) => activity.backgroundEnded(data));
   pi.events?.on?.("subagents:failed", (data: unknown) => activity.backgroundEnded(data));
+
+  // The waiting report: what this session waits on (the tool it is in, or the
+  // provider error its run stopped on), from pi's tool_execution_start/_end,
+  // agent_end (kept until agent_settled, as pi may still retry), agent_start
+  // and agent_settled, sent to every connected server when it changes
+  // and to every server each time one connects, like activity. diazo shows it
+  // beside a session it can't hear from.
+  const waiting = createWaiting(() => reportWaiting(manager.connections()));
+  function reportWaiting(connections: Connection[]): void {
+    for (const c of connections) manager.report(c.name, { event: "waiting", waiting: waiting.current() });
+  }
 
   // The wakeups report: this session's pending wake-ups, as pi-wakeup
   // announces them on pi.events (`wakeup:pending`), sent to every connected
@@ -454,6 +467,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
       registerTools(manager.connections());
       reportActivity(manager.connections());
       reportWakeups(manager.connections());
+      reportWaiting(manager.connections());
     } catch (error) {
       log(`session_start failed: ${String(error)}`);
     } finally {
@@ -493,7 +507,11 @@ export function createExtension(pi: any, deps: Deps = {}): void {
   pi.on("agent_start", () => {
     wake.onAgentStart();
     activity.turnStarted();
+    waiting.runStarted();
   });
+  pi.on("agent_end", (event: unknown) => waiting.runEnded(event));
+  pi.on("tool_execution_start", (event: unknown) => waiting.toolStarted(event));
+  pi.on("tool_execution_end", (event: unknown) => waiting.toolEnded(event));
   pi.on("agent_settled", () => {
     // Before the settle flushes held events: those land in the next turn.
     const ended = landedThisTurn;
@@ -502,6 +520,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
     wake.onAgentSettled();
     announcePending();
     activity.turnSettled();
+    waiting.runSettled();
   });
   pi.on("session_shutdown", async () => {
     activity.stop();
