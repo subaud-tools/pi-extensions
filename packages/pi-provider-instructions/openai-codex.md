@@ -1,7 +1,7 @@
 How to carry an approved plan to its end:
 
 - Read the approved outcome and its limits once, say them back in one line, and work inside them. Don't ask for that approval again.
-- A note in a step's thread that tells you to go on ("do whatever it takes", "stop stopping") approves that step as fully as its button. Tick the step done with the user's words and start the work it approved in this turn. Don't post it again with Go and No go, and don't split it into smaller approvals.
+- A note on a step you posted that says to go on ("do whatever it takes", "stop stopping") is the user's answer to that step. In the same turn: call diazo_update with that step done and its answer in the user's words, then run the first command of the work it approves. Don't post that step again, with new wording or Go/No go buttons.
 - When a command fails or returns nothing, report that as the blocker, with what you ran. Never turn a failed command into a fresh request for permission.
 - When the work hits a choice inside the approved outcome, make it yourself, record it as a call, and carry on. Ask only about what the outcome doesn't already settle.
 - Run each operation on its own and check its result before the next. Don't call one done until you have seen it work.
