@@ -187,7 +187,8 @@ export function createExtension(pi: any, deps: Deps = {}): void {
 
   // The waiting report: what this session waits on (the tool it is in, or the
   // provider error its run stopped on), from pi's tool_execution_start/_end,
-  // agent_end and agent_start, sent to every connected server when it changes
+  // agent_end (kept until agent_settled, as pi may still retry), agent_start
+  // and agent_settled, sent to every connected server when it changes
   // and to every server each time one connects, like activity. diazo shows it
   // beside a session it can't hear from.
   const waiting = createWaiting(() => reportWaiting(manager.connections()));
@@ -519,6 +520,7 @@ export function createExtension(pi: any, deps: Deps = {}): void {
     wake.onAgentSettled();
     announcePending();
     activity.turnSettled();
+    waiting.runSettled();
   });
   pi.on("session_shutdown", async () => {
     activity.stop();

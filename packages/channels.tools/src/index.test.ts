@@ -912,6 +912,7 @@ test("a run that stopped on a provider error is reported until the next run star
     await fire("session_start", { reason: "startup" });
     await fire("agent_start");
     await fire("agent_end", { type: "agent_end", messages: [{ role: "assistant", content: [], stopReason: "error", errorMessage: "usage limit reached" }] });
+    await fire("agent_settled");
     await fire("agent_start");
     const reports = (await waitingOf(tools)) as Array<{ waiting: { kind?: string; message?: string } }>;
     assert.equal(reports.length, 3);
