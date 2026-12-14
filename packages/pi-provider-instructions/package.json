@@ -1,0 +1,36 @@
+{
+  "name": "pi-provider-instructions",
+  "version": "0.1.0",
+  "description": "A pi coding-agent extension that adds a provider's own instructions to the system prompt only when that provider's model is active, and nothing otherwise.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/subaud-tools/pi-extensions.git",
+    "directory": "packages/pi-provider-instructions"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "system-prompt",
+    "provider"
+  ],
+  "files": [
+    "src",
+    "*.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test src/*.test.ts"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^0.84.3",
+    "typescript": "^5.6.0"
+  }
+}
