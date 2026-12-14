@@ -311,6 +311,8 @@ test("a popup that fails to start still reports its error", async () => {
     const out = await reg.execute("1", { name: "K" });
     assert.match(out.content[0].text, /Failed to run the creel popup/);
     assert.equal(fsExists(statusPath), false);
+    const retry = await reg.execute("2", { name: "K" });
+    assert.doesNotMatch(retry.content[0].text, /already open/i);
   });
 });
 
@@ -321,6 +323,42 @@ test("a popup that exits non-zero after creel wrote a token reports creel's reas
     const reg = harness(realPopupDeps(statusPath, dir));
     const out = await reg.execute("1", { name: "K" });
     assert.doesNotMatch(out.content[0].text, /Failed to run/);
+    assert.match(out.content[0].text, /Capture cancelled; nothing was written for K\./);
+    const retry = await reg.execute("2", { name: "K" });
+    assert.doesNotMatch(retry.content[0].text, /already open/i);
     delete process.env.FAKE_STATUS;
   });
+});
+
+test("the request does not time out while the popup is open; it ends when the popup closes", async () => {
+  let closePopup!: () => void;
+  const popup = new Promise<void>((r) => { closePopup = r; });
+  const waitCalls: number[] = [];
+  const reg = harness(okDeps({
+    spawnPopup: () => popup,
+    waitForToken: async (_p, timeoutMs) => { waitCalls.push(timeoutMs); return "added"; },
+  }));
+  let settled = false;
+  const first = reg.execute("1", { name: "K" }).then((o) => { settled = true; return o; });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(settled, false, "no reply while the popup is open");
+  assert.deepEqual(waitCalls.filter((t) => t >= 60_000), [], "no long token timeout runs while the popup is open");
+  const second = await reg.execute("2", { name: "K" });
+  assert.match(second.content[0].text, /already open/i);
+  closePopup();
+  const out = await first;
+  assert.match(out.content[0].text, /Added K/);
+});
+
+test("a setup failure does not leave the name stuck open", async () => {
+  let calls = 0;
+  let spawned = 0;
+  const reg = harness(okDeps({
+    tmpStatusPath: () => { if (calls++ === 0) throw new Error("no tmp"); return "/tmp/creel-status-test"; },
+    spawnPopup: () => { spawned++; },
+  }));
+  await reg.execute("1", { name: "K" }).catch(() => {});
+  const retry = await reg.execute("2", { name: "K" });
+  assert.doesNotMatch(retry.content[0].text, /already open/i);
+  assert.equal(spawned, 1);
 });

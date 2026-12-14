@@ -42,6 +42,9 @@ import { parseEvent, savedMessage } from "./notify.ts";
 const POPUP_WIDTH = "64";
 const POPUP_HEIGHT = "14";
 const TOKEN_TIMEOUT_MS = 120_000;
+// After the popup closes, creel's one newline-terminated token write is
+// already there or about to be; this is only the grace for it.
+const POST_CLOSE_WAIT_MS = 3_000;
 const POLL_INTERVAL_MS = 150;
 // creel ask waits two minutes itself, and a little more for billet's own
 // "no answer"; this only stops a creel that never returns.
@@ -241,32 +244,30 @@ export function createCreel(pi: any, deps: Deps = {}): void {
           `A popup for ${name} is already open; nothing new was opened. Ask the user to finish or cancel it, then retry if needed.`,
         );
       }
-      openPopups.add(name);
-
-      const statusPath = tmpPath();
       const stopWaiting = new AbortController();
+      let statusPath = "";
       try {
-        // The popup runs without blocking. If it fails to start (or exits
-        // non-zero) that rejects `failed`, which wins the race and is handled
-        // below; a popup that closes cleanly never settles it, so the status
-        // file wait decides.
-        // A synchronous throw from spawn lands in the catch below directly.
-        const popup = Promise.resolve(spawn(tmux, creelCommand(name, dest, statusPath)));
-        const failed = popup.then(() => new Promise<never>(() => {}));
-        failed.catch(() => {});
-        const token = await Promise.race([wait(statusPath, TOKEN_TIMEOUT_MS, stopWaiting.signal), failed]);
+        openPopups.add(name);
+        statusPath = tmpPath();
+        // The request lasts as long as the popup is open: there is no timeout
+        // while the user can still save. A synchronous throw or a rejection
+        // (the popup failed to start, or exited non-zero) lands in the catch
+        // below; on a clean close, creel's token is already (or momentarily)
+        // in the status file.
+        await Promise.resolve(spawn(tmux, creelCommand(name, dest, statusPath)));
+        const token = await wait(statusPath, POST_CLOSE_WAIT_MS, stopWaiting.signal);
         return reply(tokenToText(token, name, dest));
       } catch (error) {
         // creel exits non-zero when it refuses, and tmux then reports a bare
         // "Command failed"; creel's reason is already in the status file.
-        const token = readStatus(statusPath);
+        const token = statusPath ? readStatus(statusPath) : undefined;
         if (token) return reply(tokenToText(token, name, dest));
         return reply(`Failed to run the creel popup: ${String(error)}`);
       } finally {
         stopWaiting.abort();
         openPopups.delete(name);
         try {
-          rmSync(statusPath, { force: true });
+          if (statusPath) rmSync(statusPath, { force: true });
         } catch {
           // best-effort cleanup
         }
