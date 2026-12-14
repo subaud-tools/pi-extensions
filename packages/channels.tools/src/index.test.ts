@@ -706,9 +706,13 @@ async function allReportsOf(tools: Map<string, ToolDef>): Promise<Array<{ event:
   return JSON.parse(result.content[0].text.replace(/^reports:/, ""));
 }
 
-// The event reports only; the activity and wakeups reports have tests of their own below.
+// The event reports only; the activity, wakeups and waiting reports have tests of their own below.
 async function reportsOf(tools: Map<string, ToolDef>): Promise<unknown[]> {
-  return (await allReportsOf(tools)).filter((r) => r.event !== "activity" && r.event !== "wakeups");
+  return (await allReportsOf(tools)).filter((r) => r.event !== "activity" && r.event !== "wakeups" && r.event !== "waiting");
+}
+
+async function waitingOf(tools: Map<string, ToolDef>): Promise<unknown[]> {
+  return (await allReportsOf(tools)).filter((r) => r.event === "waiting");
 }
 
 async function wakeupsOf(tools: Map<string, ToolDef>): Promise<unknown[]> {
@@ -865,6 +869,57 @@ test("a server that connects on a retry is told the current state", async () => 
   } finally {
     await fire("session_shutdown");
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The waiting report: what the session waits on (a tool, or the provider's
+// error its run stopped on), sent when it changes and each time a server
+// connects.
+test("a server is told the session waits on nothing when it connects", async () => {
+  const { pi, fire, tools } = fakePi();
+  createExtension(pi as never, { env: {}, loadConfig: reportingFake() });
+  try {
+    await fire("session_start", { reason: "startup" });
+    assert.deepEqual(await waitingOf(tools), [{ event: "waiting", waiting: {} }]);
+  } finally {
+    await fire("session_shutdown");
+  }
+});
+
+test("a running tool is reported by its name, and cleared when it ends", async () => {
+  const { pi, fire, tools } = fakePi();
+  createExtension(pi as never, { env: {}, loadConfig: reportingFake() });
+  try {
+    await fire("session_start", { reason: "startup" });
+    await fire("agent_start");
+    await fire("tool_execution_start", { type: "tool_execution_start", toolCallId: "c1", toolName: "request_secret", args: { name: "KEY" } });
+    await fire("tool_execution_end", { type: "tool_execution_end", toolCallId: "c1", toolName: "request_secret", result: {}, isError: false });
+    const reports = (await waitingOf(tools)) as Array<{ waiting: { kind?: string; name?: string; since?: string } }>;
+    assert.equal(reports.length, 3);
+    assert.equal(reports[1].waiting.kind, "tool");
+    assert.equal(reports[1].waiting.name, "request_secret");
+    assert.ok(!Number.isNaN(Date.parse(reports[1].waiting.since ?? "")));
+    assert.deepEqual(reports[2], { event: "waiting", waiting: {} });
+  } finally {
+    await fire("session_shutdown");
+  }
+});
+
+test("a run that stopped on a provider error is reported until the next run starts", async () => {
+  const { pi, fire, tools } = fakePi();
+  createExtension(pi as never, { env: {}, loadConfig: reportingFake() });
+  try {
+    await fire("session_start", { reason: "startup" });
+    await fire("agent_start");
+    await fire("agent_end", { type: "agent_end", messages: [{ role: "assistant", content: [], stopReason: "error", errorMessage: "usage limit reached" }] });
+    await fire("agent_start");
+    const reports = (await waitingOf(tools)) as Array<{ waiting: { kind?: string; message?: string } }>;
+    assert.equal(reports.length, 3);
+    assert.equal(reports[1].waiting.kind, "provider-error");
+    assert.equal(reports[1].waiting.message, "usage limit reached");
+    assert.deepEqual(reports[2], { event: "waiting", waiting: {} });
+  } finally {
+    await fire("session_shutdown");
   }
 });
 

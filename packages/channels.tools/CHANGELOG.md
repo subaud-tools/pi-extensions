@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0
+
+- A `waiting` report says what the session waits on: `{"event":"waiting","waiting":{"kind":"tool","name":"<tool>","since":"<RFC 3339>"}}` from `tool_execution_start` (the earliest tool still running when tools run in parallel) until its `tool_execution_end`; `{"kind":"provider-error","message":"<the provider's error>","at":"<RFC 3339>"}` when a run's last assistant message stopped on an error (`agent_end`), until the next `agent_start`; and `{}` for nothing. It goes to every connected channel server when it changes and each time a server connects, beside activity and wakeups. Only a tool's name goes out, never its arguments; a name or message is cut to 300 characters. A server that doesn't know the event ignores it.
+
 ## 0.9.2
 
 - When a channel reconnects, its tools become available again without restarting the session. Tools that were already inactive stay inactive.
