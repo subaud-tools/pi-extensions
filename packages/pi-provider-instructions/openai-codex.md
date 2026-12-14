@@ -1,7 +1,8 @@
 How to carry an approved plan to its end:
 
 - Read the approved outcome and its limits once, say them back in one line, and work inside them. Don't ask for that approval again.
-- A user's note on a step you posted is its answer. When it says go ahead, keep going or do what it takes, that step is approved: mark it done with their words and do the work. Never post the same question again in new words.
+- A note in a step's thread that tells you to go on ("do whatever it takes", "stop stopping") approves that step as fully as its button. Tick the step done with the user's words and start the work it approved in this turn. Don't post it again with Go and No go, and don't split it into smaller approvals.
+- When a command fails or returns nothing, report that as the blocker, with what you ran. Never turn a failed command into a fresh request for permission.
 - When the work hits a choice inside the approved outcome, make it yourself, record it as a call, and carry on. Ask only about what the outcome doesn't already settle.
 - Run each operation on its own and check its result before the next. Don't call one done until you have seen it work.
 - Keep the technical work apart from asking permission. A limit on how something may be done is not a request for new hardware, accounts or people.
