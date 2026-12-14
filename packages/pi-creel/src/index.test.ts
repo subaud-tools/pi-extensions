@@ -233,3 +233,132 @@ test("off billet why is accepted and the popup runs as before", async () => {
   assert.equal(gotCommand.includes("to test"), false);
   assert.match(gotCommand, /creel 'K' --dest '\.env'/);
 });
+
+// --- the popup must not block pi's event loop -------------------------------
+// A fake tmux on PATH (in a temp dir) stands in for display-popup: it sleeps,
+// then writes the status token, like a popup that stays open for a while.
+
+import { mkdtempSync, writeFileSync, chmodSync, existsSync as fsExists, rmSync as fsRm } from "node:fs";
+import { tmpdir as osTmpdir } from "node:os";
+import { join as pjoin } from "node:path";
+
+async function withFakeTmux<T>(script: string, fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(pjoin(osTmpdir(), "fake-tmux-"));
+  writeFileSync(pjoin(dir, "tmux"), `#!/bin/sh\n${script}\n`);
+  chmodSync(pjoin(dir, "tmux"), 0o755);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${dir}:${oldPath}`;
+  try {
+    return await fn(dir);
+  } finally {
+    process.env.PATH = oldPath;
+    fsRm(dir, { recursive: true, force: true });
+  }
+}
+
+const realPopupDeps = (statusPath: string, dir: string, overrides: Partial<Deps> = {}): Deps => ({
+  resolveTmux: () => tmux,
+  creelOnPath: () => true,
+  onBillet: () => false,
+  tmpStatusPath: () => statusPath,
+  ...overrides,
+});
+
+test("while the popup is open the event loop keeps running", async () => {
+  await withFakeTmux(`sleep 1; echo "added" > "$FAKE_STATUS"`, async (dir) => {
+    const statusPath = pjoin(dir, "status");
+    process.env.FAKE_STATUS = statusPath;
+    const reg = harness(realPopupDeps(statusPath, dir));
+    let ticked = false;
+    const timer = setTimeout(() => { ticked = true; }, 200);
+    const started = Date.now();
+    const pending = reg.execute("1", { name: "K" });
+    // A blocking popup call would not return control until the popup closed.
+    assert.ok(Date.now() - started < 500, "execute returned control while the popup ran");
+    const out = await pending;
+    clearTimeout(timer);
+    assert.equal(ticked, true, "a timer set before the call fired during the popup");
+    assert.match(out.content[0].text, /K/);
+    delete process.env.FAKE_STATUS;
+  });
+});
+
+test("a second request for the same name while one is open opens no second popup", async () => {
+  await withFakeTmux(`echo x >> "$FAKE_COUNT"; sleep 1; echo "added" > "$FAKE_STATUS"`, async (dir) => {
+    const statusPath = pjoin(dir, "status");
+    process.env.FAKE_STATUS = statusPath;
+    process.env.FAKE_COUNT = pjoin(dir, "count");
+    const reg = harness(realPopupDeps(statusPath, dir));
+    const first = reg.execute("1", { name: "K" });
+    await new Promise((r) => setTimeout(r, 200));
+    const second = await reg.execute("2", { name: "K" });
+    assert.match(second.content[0].text, /already open/i);
+    await first;
+    const { readFileSync: rf } = await import("node:fs");
+    assert.equal(rf(pjoin(dir, "count"), "utf-8").trim().split("\n").length, 1);
+    // once closed, the name can be requested again
+    const third = await reg.execute("3", { name: "K" });
+    assert.doesNotMatch(third.content[0].text, /already open/i);
+    delete process.env.FAKE_STATUS;
+    delete process.env.FAKE_COUNT;
+  });
+});
+
+test("a popup that fails to start still reports its error", async () => {
+  await withFakeTmux(`echo "no server running" >&2; exit 1`, async (dir) => {
+    const statusPath = pjoin(dir, "status");
+    const reg = harness(realPopupDeps(statusPath, dir));
+    const out = await reg.execute("1", { name: "K" });
+    assert.match(out.content[0].text, /Failed to run the creel popup/);
+    assert.equal(fsExists(statusPath), false);
+    const retry = await reg.execute("2", { name: "K" });
+    assert.doesNotMatch(retry.content[0].text, /already open/i);
+  });
+});
+
+test("a popup that exits non-zero after creel wrote a token reports creel's reason", async () => {
+  await withFakeTmux(`echo "cancelled" > "$FAKE_STATUS"; exit 1`, async (dir) => {
+    const statusPath = pjoin(dir, "status");
+    process.env.FAKE_STATUS = statusPath;
+    const reg = harness(realPopupDeps(statusPath, dir));
+    const out = await reg.execute("1", { name: "K" });
+    assert.doesNotMatch(out.content[0].text, /Failed to run/);
+    assert.match(out.content[0].text, /Capture cancelled; nothing was written for K\./);
+    const retry = await reg.execute("2", { name: "K" });
+    assert.doesNotMatch(retry.content[0].text, /already open/i);
+    delete process.env.FAKE_STATUS;
+  });
+});
+
+test("the request does not time out while the popup is open; it ends when the popup closes", async () => {
+  let closePopup!: () => void;
+  const popup = new Promise<void>((r) => { closePopup = r; });
+  const waitCalls: number[] = [];
+  const reg = harness(okDeps({
+    spawnPopup: () => popup,
+    waitForToken: async (_p, timeoutMs) => { waitCalls.push(timeoutMs); return "added"; },
+  }));
+  let settled = false;
+  const first = reg.execute("1", { name: "K" }).then((o) => { settled = true; return o; });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(settled, false, "no reply while the popup is open");
+  assert.deepEqual(waitCalls.filter((t) => t >= 60_000), [], "no long token timeout runs while the popup is open");
+  const second = await reg.execute("2", { name: "K" });
+  assert.match(second.content[0].text, /already open/i);
+  closePopup();
+  const out = await first;
+  assert.match(out.content[0].text, /Added K/);
+});
+
+test("a setup failure does not leave the name stuck open", async () => {
+  let calls = 0;
+  let spawned = 0;
+  const reg = harness(okDeps({
+    tmpStatusPath: () => { if (calls++ === 0) throw new Error("no tmp"); return "/tmp/creel-status-test"; },
+    spawnPopup: () => { spawned++; },
+  }));
+  await reg.execute("1", { name: "K" }).catch(() => {});
+  const retry = await reg.execute("2", { name: "K" });
+  assert.doesNotMatch(retry.content[0].text, /already open/i);
+  assert.equal(spawned, 1);
+});

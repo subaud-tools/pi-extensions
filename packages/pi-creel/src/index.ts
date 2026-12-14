@@ -42,6 +42,9 @@ import { parseEvent, savedMessage } from "./notify.ts";
 const POPUP_WIDTH = "64";
 const POPUP_HEIGHT = "14";
 const TOKEN_TIMEOUT_MS = 120_000;
+// After the popup closes, creel's one newline-terminated token write is
+// already there or about to be; this is only the grace for it.
+const POST_CLOSE_WAIT_MS = 3_000;
 const POLL_INTERVAL_MS = 150;
 // creel ask waits two minutes itself, and a little more for billet's own
 // "no answer"; this only stops a creel that never returns.
@@ -52,8 +55,8 @@ export type WatchHandle = { close: () => void };
 export type Deps = {
   resolveTmux?: (env: NodeJS.ProcessEnv) => TmuxContext | undefined;
   creelOnPath?: () => boolean;
-  spawnPopup?: (tmux: TmuxContext, command: string) => void;
-  waitForToken?: (statusPath: string, timeoutMs: number) => Promise<string | undefined>;
+  spawnPopup?: (tmux: TmuxContext, command: string) => void | Promise<void>;
+  waitForToken?: (statusPath: string, timeoutMs: number, signal?: AbortSignal) => Promise<string | undefined>;
   tmpStatusPath?: () => string;
   readStatus?: (statusPath: string) => string | undefined;
   resolveSessionId?: (tmux: TmuxContext) => string | undefined;
@@ -114,15 +117,20 @@ function defaultCreelOnPath(): boolean {
   }
 }
 
-function defaultSpawnPopup(tmux: TmuxContext, command: string): void {
-  // display-popup returns immediately (the popup runs detached on the server),
-  // so completion is observed out-of-band via the status file.
+function defaultSpawnPopup(tmux: TmuxContext, command: string): Promise<void> {
+  // With -E, display-popup blocks until the popup closes, so it must never be
+  // run synchronously: that would freeze pi's whole event loop (no channel
+  // reconnects, no heartbeats, no timeouts) while the user is typing. It runs
+  // async; completion is observed out-of-band via the status file, and the
+  // returned promise only settles when the popup closes (rejecting if tmux
+  // fails or exits non-zero).
   //
   // -d anchors the popup's working directory to this process's cwd — the folder
   // pi was launched in, i.e. the project being worked on. creel resolves a
   // relative --dest (".env") against that cwd, so the key lands in the project's
   // .env. Without -d, tmux opens the popup in $HOME and the .env goes there.
-  execFileSync(
+  return new Promise<void>((resolve, reject) => {
+    execFile(
     "tmux",
     [
       "-L", tmux.socket,
@@ -135,16 +143,19 @@ function defaultSpawnPopup(tmux: TmuxContext, command: string): void {
       "-T", " creel · request_secret ",
       command,
     ],
-    { stdio: "ignore" },
-  );
+    { timeout: 0 },
+    (error) => (error ? reject(error) : resolve()),
+    );
+  });
 }
 
 async function defaultWaitForToken(
   statusPath: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !signal?.aborted) {
     if (existsSync(statusPath)) {
       const raw = readFileSync(statusPath, "utf-8");
       // creel writes "<token>\n" in a single write; wait for the newline so we
@@ -172,6 +183,7 @@ export function createCreel(pi: any, deps: Deps = {}): void {
   const tmpPath = deps.tmpStatusPath ?? defaultTmpStatusPath;
   const readStatus = deps.readStatus ?? defaultReadStatus;
   const onBillet = deps.onBillet ?? defaultOnBillet;
+  const openPopups = new Set<string>();
   const runAsk = deps.runAsk ?? ((name: string, why: string | undefined) => defaultRunAsk(name, why));
 
   pi.registerTool({
@@ -227,20 +239,35 @@ export function createCreel(pi: any, deps: Deps = {}): void {
         return reply(outsideCwdText(name, process.cwd()));
       }
 
-      const statusPath = tmpPath();
+      if (openPopups.has(name)) {
+        return reply(
+          `A popup for ${name} is already open; nothing new was opened. Ask the user to finish or cancel it, then retry if needed.`,
+        );
+      }
+      const stopWaiting = new AbortController();
+      let statusPath = "";
       try {
-        spawn(tmux, creelCommand(name, dest, statusPath));
-        const token = await wait(statusPath, TOKEN_TIMEOUT_MS);
+        openPopups.add(name);
+        statusPath = tmpPath();
+        // The request lasts as long as the popup is open: there is no timeout
+        // while the user can still save. A synchronous throw or a rejection
+        // (the popup failed to start, or exited non-zero) lands in the catch
+        // below; on a clean close, creel's token is already (or momentarily)
+        // in the status file.
+        await Promise.resolve(spawn(tmux, creelCommand(name, dest, statusPath)));
+        const token = await wait(statusPath, POST_CLOSE_WAIT_MS, stopWaiting.signal);
         return reply(tokenToText(token, name, dest));
       } catch (error) {
         // creel exits non-zero when it refuses, and tmux then reports a bare
         // "Command failed"; creel's reason is already in the status file.
-        const token = readStatus(statusPath);
+        const token = statusPath ? readStatus(statusPath) : undefined;
         if (token) return reply(tokenToText(token, name, dest));
         return reply(`Failed to run the creel popup: ${String(error)}`);
       } finally {
+        stopWaiting.abort();
+        openPopups.delete(name);
         try {
-          rmSync(statusPath, { force: true });
+          if (statusPath) rmSync(statusPath, { force: true });
         } catch {
           // best-effort cleanup
         }
