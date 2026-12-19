@@ -647,6 +647,22 @@ test("a tool a server adds with tools/list_changed is registered for the session
   }
 });
 
+test("a tool call that unlocks tools resolves only once the new tools are registered", async () => {
+  const { pi, fire, tools } = fakePi();
+  createExtension(pi as never, {
+    env: { ...process.env },
+    loadConfig: () => ({ fake: { command: process.execPath, args: [FAKE], env: { FAKE_TOOL_NAME: "unlock", FAKE_UNLOCK_ON_CALL: "1" } } }),
+  });
+  try {
+    await fire("session_start", { reason: "startup" });
+    assert.ok(tools.has("unlock") && !tools.has("fake_added"));
+    await tools.get("unlock")!.execute("c", {});
+    assert.ok(tools.has("fake_added"), "the unlocked tool is registered when the call that unlocked it returns");
+  } finally {
+    await fire("session_shutdown");
+  }
+});
+
 test("stale tools leave the active set and become callable again on reconnect without unregisterTool", async () => {
   const { pi, fire, tools } = fakePi();
   (pi as { unregisterTool?: unknown }).unregisterTool = undefined;

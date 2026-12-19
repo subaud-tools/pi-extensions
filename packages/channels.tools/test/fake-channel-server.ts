@@ -23,6 +23,12 @@
 //   FAKE_ADD_TOOL_AFTER_MS=n → after n ms, add the tool FAKE_ADDED_TOOL
 //                            (default fake_added) to tools/list and send
 //                            notifications/tools/list_changed
+//   FAKE_UNLOCK_ON_CALL=1 → the first tools/call adds FAKE_ADDED_TOOL (default
+//                            fake_added) and sends notifications/tools/list_changed
+//                            just before its answer, on the same stream, as
+//                            diazo does when diazo_open unlocks its tools; the
+//                            tools/list after it answers 200ms late, so the
+//                            call's answer arrives well before the new list
 import { appendFileSync } from "node:fs";
 
 if (process.env.FAKE_SPAWN_LOG) appendFileSync(process.env.FAKE_SPAWN_LOG, `${process.pid}\n`);
@@ -48,6 +54,7 @@ function send(msg: unknown): void {
 }
 
 const reports: unknown[] = [];
+let unlocked = false;
 const toolNames = [process.env.FAKE_TOOL_NAME ?? "fake_status"];
 const toolDef = (name: string) => ({
   name,
@@ -80,10 +87,17 @@ function handle(msg: Record<string, unknown>): void {
     return;
   }
   if (msg.method === "tools/list") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { tools: toolNames.map(toolDef) } });
+    const answer = () => send({ jsonrpc: "2.0", id: msg.id, result: { tools: toolNames.map(toolDef) } });
+    if (unlocked) setTimeout(answer, 200);
+    else answer();
     return;
   }
   if (msg.method === "tools/call") {
+    if (process.env.FAKE_UNLOCK_ON_CALL && !unlocked) {
+      unlocked = true;
+      toolNames.push(process.env.FAKE_ADDED_TOOL ?? "fake_added");
+      send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+    }
     if (process.env.FAKE_TOOL_ISERROR) {
       send({
         jsonrpc: "2.0",

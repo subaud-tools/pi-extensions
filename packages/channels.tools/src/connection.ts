@@ -134,6 +134,10 @@ export type Connection = {
   client: JsonRpcClient;
   instructions?: string;
   tools: McpToolDef[];
+  // Settles once the newest tools/list a tools/list_changed started has
+  // answered (or failed) and onToolsChanged has run; at once when none is in
+  // flight. Never rejects.
+  toolsSettled(): Promise<void>;
   close(): void;
 };
 
@@ -544,11 +548,16 @@ export class ConnectionManager {
 
     // Each tools/list_changed lists the tools again; only the newest answer
     // is kept, so two notices in quick succession cannot leave the older list.
+    // `settled` is the newest re-list with its registration: a tool call whose
+    // answer came after the notice (diazo sends it just before the answer of
+    // the call that unlocked the tools) waits on it, so the tools are
+    // registered by the time pi sees the result.
     let listing = 0;
+    let settled: Promise<void> = Promise.resolve();
     client.onNotification((method) => {
       if (method !== TOOLS_CHANGED_NOTIFICATION) return;
       const mine = ++listing;
-      client.request("tools/list", {})
+      settled = client.request("tools/list", {})
         .then((listed) => {
           const entry = this.live.get(name);
           if (mine !== listing || gen !== this.generation || entry?.conn !== conn) return;
@@ -577,6 +586,7 @@ export class ConnectionManager {
       client,
       ...(typeof result.instructions === "string" ? { instructions: result.instructions } : {}),
       tools,
+      toolsSettled: () => settled,
       close: () => { client.close(); transport.close(); },
     };
 
