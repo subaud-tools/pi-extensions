@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1
+
+- A tool call whose server sends `notifications/tools/list_changed` before its answer (diazo does when `diazo_open` unlocks its tools) returns only once the new list is registered, so the new tools are active when pi gets the result and callable in the same turn. The wait is at most 2 seconds (`TOOLS_SETTLE_MS`), then the result returns and the delay is logged; a re-list that fails doesn't fail the call. A call with no such notice waits for nothing.
+
 ## 0.10.0
 
 - A `waiting` report says what the session waits on: `{"event":"waiting","waiting":{"kind":"tool","name":"<tool>","since":"<RFC 3339>"}}` from `tool_execution_start` (the earliest tool still running when tools run in parallel) until its `tool_execution_end`; `{"kind":"provider-error","message":"<the provider's error>","at":"<RFC 3339>"}` when a run's last assistant message stopped on an error (`agent_end`), sent at `agent_settled` (an `agent_start` before then, pi's retry, drops it) and kept until the next `agent_start`; and `{}` for nothing. It goes to every connected channel server when it changes and each time a server connects, beside activity and wakeups. `agent_settled` also clears any tool whose `tool_execution_end` never came. Only a tool's name goes out, never its arguments; a provider error's token-like runs (keys starting `sk-`, `pk-`, `ghp_`, `gho_`, `xox?-`, a `Bearer` credential, any run of 20 or more of `[A-Za-z0-9_-+/=]`) become `[redacted]`, and a name or message is cut to 300 characters. A server that doesn't know the event ignores it.

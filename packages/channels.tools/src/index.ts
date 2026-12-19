@@ -45,6 +45,8 @@ const REGISTRY_KEY = Symbol.for("channels.tools/registry");
 // live: long enough for a shared channel replaced by a new binary to come
 // back, short enough that a channel that stays down fails the call promptly.
 const RECONNECT_WAIT_MS = 10_000;
+// How long a tool call's result waits for a tools/list_changed's re-list.
+const TOOLS_SETTLE_MS = 2_000;
 function processRegistry(): Registry {
   const g = globalThis as { [REGISTRY_KEY]?: Registry };
   g[REGISTRY_KEY] ??= { followers: new Set() };
@@ -68,6 +70,21 @@ export function createExtension(pi: any, deps: Deps = {}): void {
   // The connections this instance's tools and instructions use.
   const liveConnections = (): Connection[] =>
     following ? (registry.connections?.() ?? []) : manager.connections();
+  // Waits for target's in-flight re-list and registration, at most
+  // TOOLS_SETTLE_MS; a re-list that takes longer is logged and not waited out.
+  const toolsSettled = async (target: Connection, server: string): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), TOOLS_SETTLE_MS);
+      if (typeof timer.unref === "function") timer.unref();
+    });
+    try {
+      const timedOut = await Promise.race([target.toolsSettled().then(() => false), late]);
+      if (timedOut) log(`channel ${server}: tools/list after tools/list_changed took over ${TOOLS_SETTLE_MS}ms; returning the tool's result without it`);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   // The connection named `name` once it is live again, or undefined.
   const whenConnected = (name: string, signal?: AbortSignal): Promise<Connection | undefined> =>
     following
@@ -393,6 +410,10 @@ export function createExtension(pi: any, deps: Deps = {}): void {
           } catch (error) {
             throw new Error(`channel tool "${entry.original}" on ${entry.server} failed: ${String(error)}`);
           }
+          // A tools/list_changed sent before this answer (diazo_open unlocks
+          // diazo's tools) is still being listed: wait for its registration,
+          // so the new tools are active when pi gets this result.
+          await toolsSettled(target, entry.server);
           const mapped = toTextContent(result);
           if (mapped.isError) {
             const text = mapped.content.map((c) => c.text).join("\n");
