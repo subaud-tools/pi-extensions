@@ -178,3 +178,30 @@ test("a broken group or handler doesn't stop the guard next to it", async (t) =>
   const { bash } = await s.start();
   assert.deepEqual(await bash("ls"), { block: true, reason: "not on my machine" });
 });
+
+// The first two are skipped at load. A command with a NUL byte loads and throws when it is started.
+for (const [name, bad] of [["args that isn't a list", { args: "hi" }], ["a timeout that isn't a number", { timeout: "soon" }], ["a command that throws", { command: "true\0" }]] as const) {
+  test(`${name} in a trusted folder's hook doesn't stop home's guard`, async (t) => {
+    const s = setup(t);
+    const guards = [{ hooks: [{ type: "command", command: "echo 'not on my machine' >&2; exit 2" }] }];
+    s.homeHooks({ hooks: { UserPromptSubmit: guards, PreToolUse: guards } });
+    const broken = [{ hooks: [{ type: "command", command: "true", ...bad }] }];
+    s.folderHooks({ hooks: { UserPromptSubmit: broken, PreToolUse: broken } });
+    s.trust(s.project, true);
+    const { fire, bash, notices } = await s.start();
+    assert.deepEqual(await fire("input", { source: "interactive", text: "hello" }), { action: "handled" });
+    assert.deepEqual(await bash("ls"), { block: true, reason: "not on my machine" });
+    assert.equal(notices.filter((notice) => notice.includes("UserPromptSubmit")).length, 1);
+    assert.equal(notices.filter((notice) => notice.includes("PreToolUse")).length, 1);
+  });
+}
+
+test("a timeout longer than a timer can hold, or not in whole milliseconds, still runs the guard", async (t) => {
+  for (const timeout of [1e9, 1.23456]) {
+    const s = setup(t);
+    s.homeHooks(guard("echo no >&2; exit 2", { timeout }));
+    const { bash, notices } = await s.start();
+    assert.deepEqual(await bash("ls"), { block: true, reason: "no" });
+    assert.deepEqual(notices, []);
+  }
+});

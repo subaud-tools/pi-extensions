@@ -65,11 +65,16 @@ export default function (
       hook_event_name: event,
       ...extra,
     });
-    const outcomes = await Promise.all(handlers.map(async (handler) => {
-      const output = await run(handler, ctx.cwd, input, handler.timeout ?? timeout, signal);
-      const outcome = interpret(event, output);
-      if (output.code === null && !signal?.aborted) outcome.notices.push(`${event} hook timed out or couldn't start, so it decided nothing: ${handler.command}`);
-      return outcome;
+    const outcomes = await Promise.all(handlers.map(async (handler): Promise<Outcome> => {
+      try {
+        const output = await run(handler, ctx.cwd, input, handler.timeout ?? timeout, signal);
+        const outcome = interpret(event, output);
+        if (output.code === null && !signal?.aborted) outcome.notices.push(`${event} hook timed out or couldn't start, so it decided nothing: ${handler.command}`);
+        return outcome;
+      } catch (error) {
+        // One hook's error must not lose what the others decide.
+        return { context: [], notices: [`${event} hook failed, so it decided nothing: ${handler.command}: ${error}`] };
+      }
     }));
     for (const outcome of outcomes) {
       merged.context.push(...outcome.context);

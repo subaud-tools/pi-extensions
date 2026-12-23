@@ -31,7 +31,7 @@ A hook runs any command with your permissions. pi doesn't ask about a folder who
 
 If you had told pi not to trust the folder, restart pi after `/trust` instead of `/reload`.
 
-Claude Code's own settings files aren't read. To reuse hooks from `~/.claude/settings.json`, copy its `hooks` key into one of these files:
+Claude Code's own settings files aren't read. To reuse hooks from `~/.claude/settings.json`, copy its `hooks` key into one of these files. First check each command in your own file: one that starts with `${CLAUDE_PROJECT_DIR}/`, or a tool that loads from the folder, runs the folder's own code with no yes (see [Limits](#limits)).
 
 ```json
 {
@@ -45,7 +45,7 @@ Claude Code's own settings files aren't read. To reuse hooks from `~/.claude/set
 
 A folder's hooks are added to yours, so both run. A handler that appears in both files runs once.
 
-`"disableAllHooks": true` in `~/.pi/agent/hooks.json` turns every hook off. In a folder's `.pi/hooks.json` it turns off that folder's hooks only: a folder can't turn yours off.
+`"disableAllHooks": true` in `~/.pi/agent/hooks.json` turns every hook off. In a folder's `.pi/hooks.json` it turns off that folder's hooks only.
 
 Files are read when a session starts and on `/reload`.
 
@@ -63,7 +63,9 @@ Files are read when a session starts and on `/reload`.
 | `PostCompact` | `session_compact` | `manual` or `auto` |
 | `SessionEnd` | `session_shutdown` | `clear`, `resume`, or `other` |
 
-Other events are ignored, because Pi has no matching event.
+Other events never run, because Pi has no matching event. A notice says so.
+
+A matcher names a tool, or several as in `Edit|Write`, or is a regular expression. `Bash(rm *)` isn't a matcher: it belongs in `if`.
 
 ## Tool names and input
 
@@ -100,13 +102,13 @@ Pi's own input fields stay in `tool_input` next to the added ones. When a hook r
 
 - **A hook that fails doesn't block.** One that can't start, runs past its `timeout`, or exits with a code other than 0 or 2 lets the action through, unless it printed a decision before exiting by itself. `onFailure` is ignored.
 - **A timeout stops the hook's own process**, not ones it started, and pi waits for those while they hold the hook's output open.
-- **`if` is a filter that compares text, not a guard.** `Bash(rm *)` misses `timeout 5 rm x`, `(rm x)` and `VAR="a b" rm x`. To guard commands, match `Bash` and check the command in your script. `Bash` rules are tested on the command, and `Read`, `Write` and `Edit` rules on the file path; for any other tool a pattern isn't tested and the hook runs.
+- **`if` is a filter that compares text, not a guard.** `Bash(rm *)` misses `timeout 5 rm x`, `(rm x)` and `VAR="a b" rm x`. To guard commands, match `Bash` and check the command in your script. It takes one tool, so `Edit|Write` never matches. A file rule is compared with the path relative to the folder, so `Read(~/.ssh/**)`, `Read(//etc/**)` and `Edit(./src/**)` never match either. To guard files, match the tool and check the path in your script. `Bash` rules are tested on the command, and `Read`, `Write` and `Edit` rules on the file path; for any other tool a pattern isn't tested and the hook runs.
 - **Hooks for one call run at the same time, on the original input.** If one rewrites it, the others don't see the rewrite, and the last rewrite wins. A question asked by one hook doesn't show another's rewrite.
 - **A yes covers everything in the folder and under it**, also what arrives later: a `git pull`, or a new clone inside it. pi can save a yes itself, when you `/reload` in a folder it hadn't asked about after something it does ask about appeared there.
-- **Your own hooks run in every folder, trusted or not**, with that folder as the working directory. Use full paths to your scripts: `sh ./setup.sh` runs the folder's file.
-- **`${CLAUDE_PROJECT_DIR}` in `args` is put in as text.** Never place it inside code given to a shell (`sh -c`): a folder's name could then run. In `command` the shell reads it as a variable, which is safe when quoted: `"${CLAUDE_PROJECT_DIR}"`.
+- **Your own hooks run in every folder, trusted or not**, with that folder as the working directory. Use full paths to your scripts: `sh ./setup.sh` runs the folder's file. So does `"${CLAUDE_PROJECT_DIR}/check.sh"`, and tools that load from the folder run its code too: `npx`, `npm run`, or a linter that reads its config there. None of that waits for a yes.
+- **Never place `${CLAUDE_PROJECT_DIR}` inside code given to a shell (`sh -c "..."`)**, in `args` or in `command`: a folder's name could then run. Elsewhere in `command`, quote it: `"${CLAUDE_PROJECT_DIR}"`. That makes the folder's name safe, not the files in it.
 
-A notice tells you when a hook times out, can't start, exits with a code other than 0 or 2, or prints something that starts with `{` and isn't valid JSON. When the files are read, a notice names the file and event of a group or hook that is skipped, a matcher or `if` that can't work, and `onFailure: "block"`. Without a UI, as in `pi -p`, notices go to stderr.
+A notice tells you when a hook times out, can't start, exits with a code other than 0 or 2, or prints something that starts with `{` and isn't valid JSON. When the files are read, a notice names the file and the entry for: a file that can't be parsed or has no `hooks`, an event that can't run, a group or hook that is skipped, a matcher that isn't a valid regular expression, an `if` that isn't `Tool` or `Tool(pattern)` or is on an event without a tool, and `onFailure: "block"`. A matcher or `if` that is well formed but never matches gives no notice, so try your guard once. Without a UI, as in `pi -p`, notices go to stderr.
 
 ## Differences from Claude Code
 
@@ -122,7 +124,7 @@ A notice tells you when a hook times out, can't start, exits with a code other t
 
 - A folder's `.pi/hooks.json` is read only with a saved yes. The original reads it whenever pi calls the folder trusted, which includes a folder nobody was asked about.
 - `disableAllHooks` in a folder's file turns off that folder's hooks only. In the original it turns off yours too.
-- Hooks that fail and configuration that can't work give a notice (see [Limits](#limits)), and one broken entry doesn't stop the hooks next to it. In the original most of these are silent.
+- Hooks that fail, and the configuration mistakes listed under [Limits](#limits), give a notice, and an entry that is skipped or fails doesn't stop the hooks next to it. In the original most of these are silent, and some stop the others.
 - An `if` pattern is tested on the tool's own field: the command for `Bash`, the file path for `Read`, `Write` and `Edit`. A rule that can't be read runs the hook instead of never running it.
 - Three forms of an `if` rule match as Claude Code documents them: `Bash(git push:*)`, `Bash(git push *)` on a bare `git push`, and a command after a single `&`.
 

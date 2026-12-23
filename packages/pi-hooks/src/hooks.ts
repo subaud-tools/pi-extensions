@@ -4,6 +4,8 @@ import { homedir } from "node:os";
 import { basename, relative, resolve } from "node:path";
 
 export const hookEvents = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "PreCompact", "PostCompact", "SessionEnd"] as const;
+// Claude Code's other events, so a copied hook is told apart from a misspelled one.
+const claudeOnlyEvents = new Set(["Setup", "UserPromptExpansion", "PreSkillShellCommand", "PermissionRequest", "PermissionDenied", "PostToolBatch", "Notification", "MessageDisplay", "SubagentStart", "SubagentStop", "TaskCreated", "TaskCompleted", "StopFailure", "Interrupt", "TeammateIdle", "InstructionsLoaded", "ConfigChange", "CwdChanged", "DirectoryAdded", "FileChanged", "WorktreeCreate", "WorktreeRemove", "PreModelSwitch", "PostModelSwitch", "Elicitation", "ElicitationResult"]);
 export type HookEvent = (typeof hookEvents)[number];
 export type Handler = { type?: string; command?: string; args?: string[]; timeout?: number; if?: string; onFailure?: string };
 export type Group = { matcher?: string; hooks?: Handler[] };
@@ -21,6 +23,7 @@ type HookOutput = {
 };
 
 const maxContextLength = 10_000;
+const maxTimeoutMs = 2 ** 31 - 1; // The most setTimeout takes.
 const toolEvents = new Set<HookEvent>(["PreToolUse", "PostToolUse", "PostToolUseFailure"]);
 const plainTextEvents = new Set<HookEvent>(["SessionStart", "UserPromptSubmit"]);
 const legacyDecisions: Record<string, string> = { block: "deny", approve: "allow" };
@@ -44,9 +47,23 @@ export function loadConfig(homeFile: string, folderFile?: string): { config: Con
       if (path === homeFile) return { config, problems };
       continue;
     }
+    const hooks = settings?.hooks;
+    if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) {
+      const empty = settings && !Object.keys(settings).length;
+      if (!empty) problems.push(`${path}: there is no "hooks" object, so it holds no hooks`);
+      continue;
+    }
+    for (const name of Object.keys(hooks)) {
+      if (claudeOnlyEvents.has(name)) problems.push(`${path}: ${name}: pi has no such moment, so its hooks never run`);
+      else if (!(hookEvents as readonly string[]).includes(name)) problems.push(`${path}: ${name}: not an event name, so its hooks never run. The events are ${hookEvents.join(", ")}`);
+    }
     for (const event of hookEvents) {
-      const groups = settings?.hooks?.[event];
-      if (!Array.isArray(groups)) continue;
+      const groups = hooks[event];
+      if (groups === undefined) continue;
+      if (!Array.isArray(groups)) {
+        problems.push(`${path}: ${event}: its value isn't a list, so its hooks never run`);
+        continue;
+      }
       (config[event] ??= []).push(...usableGroups(event, groups, (problem) => problems.push(`${path}: ${event}: ${problem}`)));
     }
   }
@@ -74,6 +91,15 @@ function isUsable(event: HookEvent, handler: Handler | null, report: (problem: s
   }
   if (handler.type === undefined) {
     report("a hook has no type, so it is skipped");
+    return false;
+  }
+  // null counts as left out, as it does in run.
+  if (handler.args != null && !(Array.isArray(handler.args) && handler.args.every((arg) => typeof arg === "string"))) {
+    report("a hook's args isn't a list of strings, so it is skipped");
+    return false;
+  }
+  if (handler.timeout != null && !(typeof handler.timeout === "number" && handler.timeout > 0)) {
+    report("a hook's timeout isn't a positive number, so it is skipped");
     return false;
   }
   if (handler.if && !toolEvents.has(event)) report("if only works on tool events, so the hook never runs");
@@ -194,13 +220,13 @@ export function interpret(event: HookEvent, { stdout, stderr, code }: Output): O
 export function run({ command = "", args }: Handler, cwd: string, input: string, timeoutSeconds: number, signal?: AbortSignal): Promise<Output> {
   return new Promise((done) => {
     const expand = (text: string): string => text.replaceAll("${CLAUDE_PROJECT_DIR}", cwd);
-    const options = { cwd, signal, timeout: timeoutSeconds * 1000, env: { ...process.env, CLAUDE_PROJECT_DIR: cwd } };
+    const options = { cwd, signal, timeout: Math.min(Math.max(Math.round(timeoutSeconds * 1000), 1), maxTimeoutMs), env: { ...process.env, CLAUDE_PROJECT_DIR: cwd } };
     const child = args ? spawn(expand(command), args.map(expand), options) : spawn(command, { ...options, shell: true });
+    child.on("error", () => done({ stdout: "", stderr: "", code: null }));
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
     child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
-    child.on("error", () => done({ stdout: "", stderr: "", code: null }));
     child.on("close", (code) => done({ stdout: stdout.trim(), stderr: stderr.trim(), code }));
     child.stdin.on("error", () => {});
     child.stdin.end(input);
