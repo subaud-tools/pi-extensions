@@ -1,6 +1,6 @@
 {
   "name": "@subaud-tools/pi-hooks",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Run hooks written for Claude Code in pi, on any model: yours from ~/.pi/agent/hooks.json, and a folder's own only once pi has a saved yes for it. A corrected copy of @cheetahbyte/pi-hooks.",
   "type": "module",
   "license": "MIT",
