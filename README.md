@@ -13,6 +13,7 @@ own `.tools` domain (like galley/muster/hail); Channels lives at
 | [`pi-hail`](packages/pi-hail) | new | Connect a pi session to the local hail daemon so a paired phone can watch it and drive it: registers the session, streams events, applies phone prompts as typed input, shows phone presence in the status line, and soft-locks each side against the other. |
 | [`pi-auto-reload`](packages/pi-auto-reload) | new | Reload a session automatically, when it is idle, after the installed pi packages change on disk (`pi update`, kempt), so open sessions don't keep running a mix of old and new code. |
 | [`pi-copy`](packages/pi-copy) | new | Copy one part of the last answer from its source text: a code block exactly as written, a quoted message, or the prose as plain text (`/copy-part`, alt+c), so it pastes cleanly into a terminal or an email. |
+| [`@subaud-tools/pi-hooks`](packages/pi-hooks) | new | Run hooks written for Claude Code in pi, on any model: yours from `~/.pi/agent/hooks.json`, and a folder's own only once pi has a saved yes for it. A corrected copy of [`@cheetahbyte/pi-hooks`](https://www.npmjs.com/package/@cheetahbyte/pi-hooks). |
 
 ## Publishing standard
 

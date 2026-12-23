@@ -1,0 +1,40 @@
+{
+  "name": "@subaud-tools/pi-hooks",
+  "version": "1.0.0",
+  "description": "Run hooks written for Claude Code in pi, on any model: yours from ~/.pi/agent/hooks.json, and a folder's own only once pi has a saved yes for it. A corrected copy of @cheetahbyte/pi-hooks.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/subaud-tools/pi-extensions.git",
+    "directory": "packages/pi-hooks"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "hooks",
+    "claude-code"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test src/*.test.ts"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.11.0",
+    "typescript": "^5.6.0"
+  }
+}

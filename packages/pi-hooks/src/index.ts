@@ -1,11 +1,30 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { fromClaudeInput, interpret, loadConfig, matches, matchesIf, run, toClaudeInput, toClaudeTool, type Config, type HookEvent, type Outcome } from "./hooks.js";
+import { CONFIG_DIR_NAME, getAgentDir, ProjectTrustStore, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { fromClaudeInput, interpret, loadConfig, matches, matchesIf, run, toClaudeInput, toClaudeTool, type Config, type HookEvent, type Outcome } from "./hooks.ts";
 
 const customType = "pi-hooks";
 const defaultTimeout = 600;
 const maxStopContinuations = 8;
 const sessionEndReasons: Record<string, string> = { new: "clear", resume: "resume", fork: "resume" };
+const unreadNotice = "This folder has hooks, and pi has no saved yes for it. To run them: /trust, then /reload.";
+
+// Without a UI, as in pi -p, ctx.ui.notify does nothing.
+function notify(ctx: ExtensionContext, message: string): void {
+  if (ctx.hasUI) ctx.ui.notify(message, "warning");
+  else console.error(`[pi-hooks] ${message}`);
+}
+
+// pi also calls a folder trusted when nobody was asked about it, as it never asks about .pi/hooks.json alone.
+// So a folder's hooks need a yes saved in pi's trust store too. A store that can't be read holds no yes.
+function hasSavedYes(ctx: ExtensionContext): boolean {
+  if (!ctx.isProjectTrusted()) return false;
+  try {
+    return new ProjectTrustStore(getAgentDir()).get(ctx.cwd) === true;
+  } catch {
+    return false;
+  }
+}
 
 export default function (
   pi: ExtensionAPI,
@@ -46,7 +65,12 @@ export default function (
       hook_event_name: event,
       ...extra,
     });
-    const outcomes = await Promise.all(handlers.map(async (handler) => interpret(event, await run(handler, ctx.cwd, input, handler.timeout ?? timeout, signal))));
+    const outcomes = await Promise.all(handlers.map(async (handler) => {
+      const output = await run(handler, ctx.cwd, input, handler.timeout ?? timeout, signal);
+      const outcome = interpret(event, output);
+      if (output.code === null && !signal?.aborted) outcome.notices.push(`${event} hook timed out or couldn't start, so it decided nothing: ${handler.command}`);
+      return outcome;
+    }));
     for (const outcome of outcomes) {
       merged.context.push(...outcome.context);
       merged.notices.push(...outcome.notices);
@@ -55,7 +79,7 @@ export default function (
       merged.stop ??= outcome.stop;
       merged.updatedInput = outcome.updatedInput ?? merged.updatedInput;
     }
-    for (const notice of merged.notices) ctx.ui.notify(notice, "warning");
+    for (const notice of merged.notices) notify(ctx, notice);
     return merged;
   };
 
@@ -70,7 +94,13 @@ export default function (
   };
 
   pi.on("session_start", async (event, ctx) => {
-    config = loadConfig([userFile, ...(ctx.isProjectTrusted() ? [join(ctx.cwd, projectFile)] : [])]);
+    const folderFile = join(ctx.cwd, projectFile);
+    const folderHasHooks = existsSync(folderFile);
+    const readFolder = folderHasHooks && hasSavedYes(ctx);
+    const loaded = loadConfig(userFile, readFolder ? folderFile : undefined);
+    config = loaded.config;
+    for (const problem of loaded.problems) notify(ctx, problem);
+    if (folderHasHooks && !readFolder) notify(ctx, unreadNotice);
     pendingContext = [];
     if (event.reason !== "reload") await startSession(event.reason === "new" ? "clear" : event.reason, ctx);
   });
@@ -81,7 +111,7 @@ export default function (
     const outcome = await fire("UserPromptSubmit", ctx, [], { prompt: event.text }, { timeout: 30 });
     const blocked = outcome.block ?? outcome.stop;
     if (blocked) {
-      ctx.ui.notify(`Prompt blocked by hook: ${blocked}`, "warning");
+      notify(ctx, `Prompt blocked by hook: ${blocked}`);
       return { action: "handled" };
     }
     if (!outcome.context.length) return;
@@ -138,7 +168,7 @@ export default function (
     const trigger = event.reason === "manual" ? "manual" : "auto";
     const outcome = await fire("PreCompact", ctx, [trigger], { trigger, custom_instructions: event.customInstructions ?? null }, { signal: event.signal });
     if (!outcome.block) return;
-    ctx.ui.notify(`Compaction blocked by hook: ${outcome.block}`, "warning");
+    notify(ctx, `Compaction blocked by hook: ${outcome.block}`);
     return { cancel: true };
   });
 

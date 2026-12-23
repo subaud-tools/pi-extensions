@@ -26,25 +26,39 @@ const legacyDecisions: Record<string, string> = { block: "deny", approve: "allow
 const claudeTools: Record<string, string> = { bash: "Bash", read: "Read", write: "Write", edit: "Edit", grep: "Grep", find: "Glob" };
 const fileTools = new Set(["read", "write", "edit"]);
 
-// Later files add hooks to earlier ones. For disableAllHooks, the last file that sets it wins.
-export function loadConfig(paths: string[]): Config {
+// The folder's file adds hooks to home's. disableAllHooks in home's file turns off every hook, and in the folder's only that folder's.
+export function loadConfig(homeFile: string, folderFile?: string): { config: Config; problems: string[] } {
   const config: Config = {};
-  let disabled = false;
-  for (const path of paths) {
+  const problems: string[] = [];
+  for (const path of folderFile ? [homeFile, folderFile] : [homeFile]) {
     let settings: { hooks?: Config; disableAllHooks?: unknown } | null;
     try {
       settings = JSON.parse(readFileSync(path, "utf8"));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error(`[pi-hooks] ${path}: ${error}`);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") problems.push(`${path}: ${error}`);
       continue;
     }
-    if (typeof settings?.disableAllHooks === "boolean") disabled = settings.disableAllHooks;
+    if (settings?.disableAllHooks === true) {
+      if (path === homeFile) return { config, problems };
+      continue;
+    }
     for (const event of hookEvents) {
       const groups = settings?.hooks?.[event];
-      if (Array.isArray(groups)) (config[event] ??= []).push(...groups);
+      if (!Array.isArray(groups)) continue;
+      (config[event] ??= []).push(...groups);
+      for (const group of groups) if (!isPattern(group?.matcher)) problems.push(`${path}: the ${event} matcher ${JSON.stringify(group.matcher)} isn't a valid pattern, so its hooks never run`);
     }
   }
-  return disabled ? {} : config;
+  return { config, problems };
+}
+
+function isPattern(matcher: string | undefined): boolean {
+  if (!matcher || matcher === "*") return true;
+  try {
+    return Boolean(new RegExp(matcher));
+  } catch {
+    return false;
+  }
 }
 
 export function matches(matcher: string | undefined, value: string): boolean {
@@ -73,8 +87,14 @@ export function matchesIf(rule: string, toolName: string, input: Record<string, 
   if (pattern === undefined) return true;
   if (typeof input.command === "string") {
     if (/\$\(|`/.test(input.command)) return true;
-    const test = glob(pattern, ".*");
-    return input.command.split(/&&|\|\||[;|\n]/).some((part) => test.test(part.trim().replace(/^(\w+=\S*\s+)+/, "")));
+    // As in Claude Code, a trailing ":*" means " *", and a trailing " *" that is the only wildcard also matches the bare command.
+    const spaced = pattern.replace(/:\*$/, " *");
+    const bare = /^[^*]+ \*$/.test(spaced) ? spaced.slice(0, -2) : undefined;
+    const test = glob(spaced, ".*");
+    return input.command.split(/[;|\n]|(?<![<>])&(?!>)/).some((part) => {
+      const command = part.trim().replace(/^(\w+=\S*\s+)+/, "");
+      return command === bare || test.test(command);
+    });
   }
   if (typeof input.file_path === "string") return glob(pattern, "[^/]*").test(pattern.includes("/") ? relative(cwd, input.file_path) : basename(input.file_path));
   return true;
