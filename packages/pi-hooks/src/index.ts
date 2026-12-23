@@ -47,11 +47,11 @@ export default function (
     const seen = new Set<string>();
     const toolInput = extra.tool_input as Record<string, unknown> | undefined;
     const handlers = (config[event] ?? [])
-      .filter((group) => !subjects.length || subjects.some((subject) => matches(group?.matcher, subject)))
-      .flatMap((group) => (Array.isArray(group.hooks) ? group.hooks : []))
+      .filter((group) => !subjects.length || subjects.some((subject) => matches(group.matcher, subject)))
+      .flatMap((group) => group.hooks ?? [])
       .filter((handler) => {
-        const key = JSON.stringify([handler?.command, handler?.args]);
-        if (handler?.type !== "command" || typeof handler.command !== "string" || seen.has(key)) return false;
+        const key = JSON.stringify([handler.command, handler.args]);
+        if (seen.has(key)) return false;
         if (handler.if && !(toolInput && matchesIf(handler.if, String(extra.tool_name), toolInput, ctx.cwd))) return false;
         return seen.add(key);
       });

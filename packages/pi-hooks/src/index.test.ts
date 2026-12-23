@@ -171,3 +171,10 @@ test("a guard that times out doesn't block, and says so", async (t) => {
   assert.equal(await bash("ls"), undefined);
   assert.deepEqual(notices, ["PreToolUse hook timed out or couldn't start, so it decided nothing: sleep 5"]);
 });
+
+test("a broken group or handler doesn't stop the guard next to it", async (t) => {
+  const s = setup(t);
+  s.homeHooks({ hooks: { PreToolUse: [null, { matcher: "Bash" }, { matcher: ["Bash"], hooks: [] }, { hooks: [null, { type: "command" }] }, ...blocking.hooks.PreToolUse] } });
+  const { bash } = await s.start();
+  assert.deepEqual(await bash("ls"), { block: true, reason: "not on my machine" });
+});

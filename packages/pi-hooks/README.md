@@ -84,37 +84,46 @@ Pi's own input fields stay in `tool_input` next to the added ones. When a hook r
 
 ## What hooks can do
 
-| Output | Effect in Pi |
-| --- | --- |
-| `additionalContext`, or plain text from `SessionStart` and `UserPromptSubmit` | Added to the model's context as a hidden message, or next to the tool result for tool events. |
-| Exit code 2, `permissionDecision: "deny"`, or `decision: "block"` | Blocks the tool call, prompt, or compaction. On `Stop`, the agent continues with the reason. On `PostToolUse`, the reason is added to the tool result. |
-| `permissionDecision: "ask"` | Asks you to confirm the tool call. Without a UI, the call is blocked. |
-| `updatedInput` | Replaces the tool input. |
-| `continue: false` | Stops the agent. |
-| `systemMessage` | Shown to you as a notification. |
+| Event | Blocks or stops | Adds to the model's context |
+| --- | --- | --- |
+| `SessionStart` | Nothing | `additionalContext` or plain text |
+| `UserPromptSubmit` | Exit code 2, `decision: "block"` or `continue: false` drops the prompt. Prompts sent by an extension don't reach the hook. | `additionalContext` or plain text |
+| `PreToolUse` | Exit code 2, `permissionDecision: "deny"` or `decision: "block"` blocks the call; `continue: false` also stops the agent. `permissionDecision: "ask"` asks you, and blocks without a UI. | `additionalContext`, next to the result of a call that runs |
+| `PostToolUse`, `PostToolUseFailure` | `continue: false` stops the agent. The tool has already run. | `additionalContext`, and the reason of exit code 2 or `decision: "block"` |
+| `Stop` | Exit code 2, `decision: "block"` or `additionalContext` keeps the agent going, at most eight times in a row, unless `continue: false` | The reason and `additionalContext` |
+| `PreCompact` | Exit code 2 or `decision: "block"` cancels the compaction. `continue: false` does nothing. | Nothing |
+| `PostCompact`, `SessionEnd` | Nothing | Nothing |
 
-`Stop` hooks receive `stop_hook_active` and `last_assistant_message`. A `Stop` hook can keep the agent going at most eight times in a row.
+`updatedInput` replaces the tool input, on `PreToolUse` only. `systemMessage` is shown to you as a notification on every event. `Stop` hooks receive `stop_hook_active` and `last_assistant_message`.
 
-A hook that can't start, or runs past its `timeout`, decides nothing: the tool call goes ahead, as in Claude Code, and a notice names the hook. Don't rely on a stalled hook to block. Without a UI, as in `pi -p`, notices go to stderr.
+## Limits
 
-Matchers, the `if` field, `timeout`, exec form with `args`, and `${CLAUDE_PROJECT_DIR}` work as documented for Claude Code. The `if` field handles `Tool(pattern)` rules for Bash commands and file paths.
+- **A hook that fails doesn't block.** One that can't start, runs past its `timeout`, or exits with a code other than 0 or 2 lets the action through, unless it printed a decision before exiting by itself. `onFailure` is ignored.
+- **A timeout stops the hook's own process**, not ones it started, and pi waits for those while they hold the hook's output open.
+- **`if` is a filter that compares text, not a guard.** `Bash(rm *)` misses `timeout 5 rm x`, `(rm x)` and `VAR="a b" rm x`. To guard commands, match `Bash` and check the command in your script. `Bash` rules are tested on the command, and `Read`, `Write` and `Edit` rules on the file path; for any other tool a pattern isn't tested and the hook runs.
+- **Hooks for one call run at the same time, on the original input.** If one rewrites it, the others don't see the rewrite, and the last rewrite wins. A question asked by one hook doesn't show another's rewrite.
+- **A yes covers everything in the folder and under it**, also what arrives later: a `git pull`, or a new clone inside it. pi can save a yes itself, when you `/reload` in a folder it hadn't asked about after something it does ask about appeared there.
+- **Your own hooks run in every folder, trusted or not**, with that folder as the working directory. Use full paths to your scripts: `sh ./setup.sh` runs the folder's file.
+- **`${CLAUDE_PROJECT_DIR}` in `args` is put in as text.** Never place it inside code given to a shell (`sh -c`): a folder's name could then run. In `command` the shell reads it as a variable, which is safe when quoted: `"${CLAUDE_PROJECT_DIR}"`.
+
+A notice tells you when a hook times out, can't start, exits with a code other than 0 or 2, or prints something that starts with `{` and isn't valid JSON. When the files are read, a notice names the file and event of a group or hook that is skipped, a matcher or `if` that can't work, and `onFailure: "block"`. Without a UI, as in `pi -p`, notices go to stderr.
 
 ## Differences from Claude Code
 
-- Only `command` handlers run. `http`, `mcp_tool`, `prompt`, and `agent` handlers are skipped.
+- Only `command` handlers run. `http`, `mcp_tool`, `prompt`, and `agent` handlers are skipped, with a notice.
 - `async`, `asyncRewake`, `shell`, `once`, and `statusMessage` are ignored. Every hook blocks until it exits.
 - `updatedToolOutput`, `sessionTitle`, `watchPaths`, `terminalSequence`, and `"defer"` are ignored.
 - `permissionDecision: "allow"` has no effect, because Pi has no permission prompts to skip.
 - Hook context longer than 10,000 characters is truncated instead of being saved to a file.
 - Hooks from plugins, skills, subagents, and managed settings aren't loaded.
 - `permission_mode` is always `"default"`. `prompt_id`, `effort`, and `duration_ms` aren't sent.
-- `onFailure` is ignored: a hook that fails or times out never blocks.
 
 ## What differs from the original
 
 - A folder's `.pi/hooks.json` is read only with a saved yes. The original reads it whenever pi calls the folder trusted, which includes a folder nobody was asked about.
 - `disableAllHooks` in a folder's file turns off that folder's hooks only. In the original it turns off yours too.
-- A guard is no longer dropped without a word. There is a notice when a hook times out or can't start, when a matcher isn't a valid pattern, and when a hooks file can't be parsed, and notices reach stderr without a UI.
+- Hooks that fail and configuration that can't work give a notice (see [Limits](#limits)), and one broken entry doesn't stop the hooks next to it. In the original most of these are silent.
+- An `if` pattern is tested on the tool's own field: the command for `Bash`, the file path for `Read`, `Write` and `Edit`. A rule that can't be read runs the hook instead of never running it.
 - Three forms of an `if` rule match as Claude Code documents them: `Bash(git push:*)`, `Bash(git push *)` on a bare `git push`, and a command after a single `&`.
 
 ## Tests

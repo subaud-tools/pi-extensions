@@ -5,7 +5,7 @@ import { basename, relative, resolve } from "node:path";
 
 export const hookEvents = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "PreCompact", "PostCompact", "SessionEnd"] as const;
 export type HookEvent = (typeof hookEvents)[number];
-export type Handler = { type?: string; command?: string; args?: string[]; timeout?: number; if?: string };
+export type Handler = { type?: string; command?: string; args?: string[]; timeout?: number; if?: string; onFailure?: string };
 export type Group = { matcher?: string; hooks?: Handler[] };
 export type Config = Partial<Record<HookEvent, Group[]>>;
 export type Output = { stdout: string; stderr: string; code: number | null };
@@ -21,10 +21,12 @@ type HookOutput = {
 };
 
 const maxContextLength = 10_000;
+const toolEvents = new Set<HookEvent>(["PreToolUse", "PostToolUse", "PostToolUseFailure"]);
 const plainTextEvents = new Set<HookEvent>(["SessionStart", "UserPromptSubmit"]);
 const legacyDecisions: Record<string, string> = { block: "deny", approve: "allow" };
 const claudeTools: Record<string, string> = { bash: "Bash", read: "Read", write: "Write", edit: "Edit", grep: "Grep", find: "Glob" };
 const fileTools = new Set(["read", "write", "edit"]);
+const claudeFileTools = new Set(["Read", "Write", "Edit"]);
 
 // The folder's file adds hooks to home's. disableAllHooks in home's file turns off every hook, and in the folder's only that folder's.
 export function loadConfig(homeFile: string, folderFile?: string): { config: Config; problems: string[] } {
@@ -45,15 +47,44 @@ export function loadConfig(homeFile: string, folderFile?: string): { config: Con
     for (const event of hookEvents) {
       const groups = settings?.hooks?.[event];
       if (!Array.isArray(groups)) continue;
-      (config[event] ??= []).push(...groups);
-      for (const group of groups) if (!isPattern(group?.matcher)) problems.push(`${path}: the ${event} matcher ${JSON.stringify(group.matcher)} isn't a valid pattern, so its hooks never run`);
+      (config[event] ??= []).push(...usableGroups(event, groups, (problem) => problems.push(`${path}: ${event}: ${problem}`)));
     }
   }
   return { config, problems };
 }
 
-function isPattern(matcher: string | undefined): boolean {
+// Keeps what can run and reports the rest, so a guard that can't work never looks like one that does.
+function usableGroups(event: HookEvent, groups: (Group | null)[], report: (problem: string) => void): Group[] {
+  return groups.flatMap((group) => {
+    if (!Array.isArray(group?.hooks)) report("a group has no hooks list, so it is skipped");
+    else if (!isPattern(group.matcher)) report(`the matcher ${JSON.stringify(group.matcher)} isn't a valid pattern, so its hooks never run`);
+    else return [{ ...group, hooks: group.hooks.filter((handler) => isUsable(event, handler, report)) }];
+    return [];
+  });
+}
+
+function isUsable(event: HookEvent, handler: Handler | null, report: (problem: string) => void): boolean {
+  if (handler?.type !== undefined && handler.type !== "command") {
+    report(`${JSON.stringify(handler.type)} hooks don't run in pi, so it is skipped`);
+    return false;
+  }
+  if (typeof handler?.command !== "string" || !handler.command) {
+    report("a hook has no command, so it is skipped");
+    return false;
+  }
+  if (handler.type === undefined) {
+    report("a hook has no type, so it is skipped");
+    return false;
+  }
+  if (handler.if && !toolEvents.has(event)) report("if only works on tool events, so the hook never runs");
+  else if (handler.if && !parseRule(handler.if)) report(`${JSON.stringify(handler.if)} isn't Tool or Tool(pattern), so the hook runs on every call its matcher allows`);
+  if (handler.onFailure === "block") report('onFailure "block" doesn\'t work in pi, so a hook that fails lets the action through');
+  return true;
+}
+
+function isPattern(matcher: unknown): boolean {
   if (!matcher || matcher === "*") return true;
+  if (typeof matcher !== "string") return false;
   try {
     return Boolean(new RegExp(matcher));
   } catch {
@@ -80,12 +111,19 @@ function glob(pattern: string, star: string): RegExp {
   return new RegExp(`^${source}$`);
 }
 
+function parseRule(rule: string): { tool: string; pattern?: string } | undefined {
+  const [, tool, pattern] = /^([^\s()]+)(?:\((.+)\))?$/s.exec(rule) ?? [];
+  return tool === undefined ? undefined : { tool, pattern };
+}
+
 // Best effort, like Claude Code: when the rule can't be evaluated, the hook runs.
 export function matchesIf(rule: string, toolName: string, input: Record<string, unknown>, cwd: string): boolean {
-  const [, tool, pattern] = /^([^(]+)(?:\((.*)\))?$/s.exec(rule) ?? [];
+  const parsed = parseRule(rule);
+  if (!parsed) return true;
+  const { tool, pattern } = parsed;
   if (tool !== toolName) return false;
   if (pattern === undefined) return true;
-  if (typeof input.command === "string") {
+  if (toolName === "Bash" && typeof input.command === "string") {
     if (/\$\(|`/.test(input.command)) return true;
     // As in Claude Code, a trailing ":*" means " *", and a trailing " *" that is the only wildcard also matches the bare command.
     const spaced = pattern.replace(/:\*$/, " *");
@@ -96,7 +134,7 @@ export function matchesIf(rule: string, toolName: string, input: Record<string, 
       return command === bare || test.test(command);
     });
   }
-  if (typeof input.file_path === "string") return glob(pattern, "[^/]*").test(pattern.includes("/") ? relative(cwd, input.file_path) : basename(input.file_path));
+  if (claudeFileTools.has(toolName) && typeof input.file_path === "string") return glob(pattern, "[^/]*").test(pattern.includes("/") ? relative(cwd, input.file_path) : basename(input.file_path));
   return true;
 }
 
@@ -127,16 +165,15 @@ export function interpret(event: HookEvent, { stdout, stderr, code }: Output): O
   if (code === null) return outcome;
 
   let output: HookOutput = {};
-  let parsed = false;
-  if (stdout.startsWith("{") && stdout.endsWith("}")) {
+  if (stdout.startsWith("{")) {
     try {
       output = JSON.parse(stdout);
-      parsed = true;
     } catch {
       outcome.notices.push(`${event} hook printed invalid JSON`);
     }
-  } else if (code === 0 && stdout && plainTextEvents.has(event)) outcome.context.push(cap(stdout));
-  if (!parsed && code !== 0 && code !== 2) outcome.notices.push(`${event} hook failed with status ${code}: ${stderr.split("\n")[0]}`);
+  }
+  if (!(stdout.startsWith("{") && stdout.endsWith("}")) && code === 0 && stdout && plainTextEvents.has(event)) outcome.context.push(cap(stdout));
+  if (code !== 0 && code !== 2) outcome.notices.push(`${event} hook failed with status ${code}: ${stderr.split("\n")[0]}`);
 
   const specific = output.hookSpecificOutput ?? {};
   const legacy = output.decision === undefined ? undefined : legacyDecisions[output.decision];
