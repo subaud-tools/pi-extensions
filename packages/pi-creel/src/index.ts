@@ -35,6 +35,7 @@ import {
   vaultTokenToText,
   destInsideCwd,
   outsideCwdText,
+  ownTerminalText,
   validName,
 } from "./capture.ts";
 import { parseEvent, savedMessage } from "./notify.ts";
@@ -124,11 +125,6 @@ function defaultSpawnPopup(tmux: TmuxContext, command: string): Promise<void> {
   // async; completion is observed out-of-band via the status file, and the
   // returned promise only settles when the popup closes (rejecting if tmux
   // fails or exits non-zero).
-  //
-  // -d anchors the popup's working directory to this process's cwd — the folder
-  // pi was launched in, i.e. the project being worked on. creel resolves a
-  // relative --dest (".env") against that cwd, so the key lands in the project's
-  // .env. Without -d, tmux opens the popup in $HOME and the .env goes there.
   return new Promise<void>((resolve, reject) => {
     execFile(
     "tmux",
@@ -136,7 +132,6 @@ function defaultSpawnPopup(tmux: TmuxContext, command: string): Promise<void> {
       "-L", tmux.socket,
       "display-popup",
       "-t", tmux.pane,
-      "-d", process.cwd(),
       "-E",
       "-w", POPUP_WIDTH,
       "-h", POPUP_HEIGHT,
@@ -223,20 +218,20 @@ export function createCreel(pi: any, deps: Deps = {}): void {
         return reply(vaultTokenToText(token, name));
       }
 
+      if (!destInsideCwd(process.cwd(), dest)) {
+        return reply(outsideCwdText(name, process.cwd()));
+      }
+
       const tmux = resolve(process.env);
       if (!tmux) {
         return reply(
-          "request_secret needs a tmux session and none is attached. Ask the user to paste the key manually, or run pi under tmux.",
+          `request_secret needs a tmux session to open its popup and none is attached; nothing was captured. ${ownTerminalText(name, dest)}`,
         );
       }
       if (!onPath()) {
         return reply(
           "The 'creel' binary was not found on PATH. Install the tackle 'creel' tool, then retry.",
         );
-      }
-
-      if (!destInsideCwd(process.cwd(), dest)) {
-        return reply(outsideCwdText(name, process.cwd()));
       }
 
       if (openPopups.has(name)) {
@@ -254,7 +249,7 @@ export function createCreel(pi: any, deps: Deps = {}): void {
         // (the popup failed to start, or exited non-zero) lands in the catch
         // below; on a clean close, creel's token is already (or momentarily)
         // in the status file.
-        await Promise.resolve(spawn(tmux, creelCommand(name, dest, statusPath)));
+        await Promise.resolve(spawn(tmux, creelCommand(process.cwd(), name, dest, statusPath)));
         const token = await wait(statusPath, POST_CLOSE_WAIT_MS, stopWaiting.signal);
         return reply(tokenToText(token, name, dest));
       } catch (error) {
@@ -262,7 +257,7 @@ export function createCreel(pi: any, deps: Deps = {}): void {
         // "Command failed"; creel's reason is already in the status file.
         const token = statusPath ? readStatus(statusPath) : undefined;
         if (token) return reply(tokenToText(token, name, dest));
-        return reply(`Failed to run the creel popup: ${String(error)}`);
+        return reply(`Failed to run the creel popup: ${String(error)}. ${ownTerminalText(name, dest)}`);
       } finally {
         stopWaiting.abort();
         openPopups.delete(name);

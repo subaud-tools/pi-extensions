@@ -54,6 +54,22 @@ test("fails fast when not in tmux", async () => {
   const reg = harness(okDeps({ resolveTmux: () => undefined }));
   const text = await run(reg, { name: "OPENAI_API_KEY" });
   assert.match(text, /needs a tmux session/);
+  assert.match(text, /Ask the user to run `creel OPENAI_API_KEY --dest \.env` in their own terminal in this directory, then use it with `creel exec OPENAI_API_KEY -- <command>`\./);
+  assert.doesNotMatch(text, /paste/);
+});
+
+test("without tmux the destination is quoted as a shell word", async () => {
+  const reg = harness(okDeps({ resolveTmux: () => undefined }));
+  const text = await run(reg, { name: "K", dest: "my dir/.env" });
+  assert.match(text, /`creel K --dest 'my dir\/\.env'`/);
+  assert.match(text, /`creel exec K --dest 'my dir\/\.env' -- <command>`/);
+});
+
+test("without tmux a dest outside the working directory is refused, not handed to the user", async () => {
+  const reg = harness(okDeps({ resolveTmux: () => undefined }));
+  const text = await run(reg, { name: "K", dest: "../x/.env" });
+  assert.match(text, /inside the working directory/);
+  assert.doesNotMatch(text, /creel K/);
 });
 
 test("fails when creel is not on PATH", async () => {
@@ -113,7 +129,9 @@ test("a popup that fails with no status keeps the tmux error", async () => {
     spawnPopup: () => { throw new Error("no server running"); },
     readStatus: () => undefined,
   }));
-  assert.match(await run(reg, { name: "K" }), /Failed to run the creel popup: .*no server running/);
+  const text = await run(reg, { name: "K" });
+  assert.match(text, /Failed to run the creel popup: .*no server running/);
+  assert.match(text, /Ask the user to run `creel K --dest \.env` in their own terminal/);
 });
 
 // A dest outside the working directory is refused before any popup opens, with
@@ -361,4 +379,20 @@ test("a setup failure does not leave the name stuck open", async () => {
   const retry = await reg.execute("2", { name: "K" });
   assert.doesNotMatch(retry.content[0].text, /already open/i);
   assert.equal(spawned, 1);
+});
+
+test("the popup enters the folder in its command, not with display-popup -d", async () => {
+  await withFakeTmux(`printf '%s\\n' "$@" > "$FAKE_ARGS"; echo "added" > "$FAKE_STATUS"`, async (dir) => {
+    const statusPath = pjoin(dir, "status");
+    process.env.FAKE_STATUS = statusPath;
+    process.env.FAKE_ARGS = pjoin(dir, "args");
+    const reg = harness(realPopupDeps(statusPath, dir));
+    await reg.execute("1", { name: "K" });
+    const { readFileSync: rf } = await import("node:fs");
+    const args = rf(pjoin(dir, "args"), "utf-8").trim().split("\n");
+    assert.equal(args.includes("-d"), false);
+    assert.ok(args.at(-1)!.startsWith(`cd -- '${process.cwd()}' && exec creel 'K' `), args.at(-1));
+    delete process.env.FAKE_STATUS;
+    delete process.env.FAKE_ARGS;
+  });
 });
