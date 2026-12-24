@@ -37,13 +37,16 @@ export function validName(s: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
 }
 
+// shq quotes s for a shell. tmux runs the popup's command with the user's own
+// shell, and fish reads \\ and \' inside single quotes, so a backslash goes
+// outside the quotes as a quote does: the same in sh, zsh and fish.
 function shq(s: string): string {
-  return "'" + s.replace(/'/g, "'\\''") + "'";
+  return "'" + s.replace(/['\\]/g, (c) => "'\\" + c + "'") + "'";
 }
 
 // shellWord is s as one word of a shell command: quoted only when it holds
 // anything a shell would read.
-function shellWord(s: string): string {
+export function shellWord(s: string): string {
   return /^[A-Za-z0-9._/-]+$/.test(s) ? s : shq(s);
 }
 
@@ -64,9 +67,9 @@ function execCommand(name: string, dest: string): string {
 
 // ownTerminalText is what to do when no popup can open: the user runs creel
 // themselves, so the value still never passes through the chat.
-export function ownTerminalText(name: string, dest: string): string {
+export function ownTerminalText(name: string, dest: string, cwd: string = process.cwd()): string {
   return (
-    `Ask the user to run \`creel ${name} --dest ${shellWord(dest)}\` in their own terminal in this directory, ` +
+    `Ask the user to run \`cd ${shellWord(cwd)} && creel ${name} --dest ${shellWord(dest)}\` in their own terminal, ` +
     `then use it with \`${execCommand(name, dest)}\`.`
   );
 }
@@ -98,7 +101,12 @@ export function tokenToText(
   cwd: string = process.cwd(),
 ): string {
   if (token === undefined || token === "") {
-    return `Timed out waiting for the creel popup; nothing was recorded for ${name}.`;
+    // tmux also exits 0 having opened nothing, when a popup or a menu is
+    // already open there.
+    return (
+      `The creel popup closed without an answer, or never opened; nothing was recorded for ${name}. ` +
+      `If the user saw no popup: ${ownTerminalText(name, dest, cwd)}`
+    );
   }
   // howToUse tells the model how to consume a mid-session secret without ever
   // handling the value itself. It must never suggest

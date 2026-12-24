@@ -54,14 +54,14 @@ test("fails fast when not in tmux", async () => {
   const reg = harness(okDeps({ resolveTmux: () => undefined }));
   const text = await run(reg, { name: "OPENAI_API_KEY" });
   assert.match(text, /needs a tmux session/);
-  assert.match(text, /Ask the user to run `creel OPENAI_API_KEY --dest \.env` in their own terminal in this directory, then use it with `creel exec OPENAI_API_KEY -- <command>`\./);
+  assert.match(text, /Ask the user to run `cd \S+ && creel OPENAI_API_KEY --dest \.env` in their own terminal, then use it with `creel exec OPENAI_API_KEY -- <command>`\./);
   assert.doesNotMatch(text, /paste/);
 });
 
 test("without tmux the destination is quoted as a shell word", async () => {
   const reg = harness(okDeps({ resolveTmux: () => undefined }));
   const text = await run(reg, { name: "K", dest: "my dir/.env" });
-  assert.match(text, /`creel K --dest 'my dir\/\.env'`/);
+  assert.match(text, /&& creel K --dest 'my dir\/\.env'`/);
   assert.match(text, /`creel exec K --dest 'my dir\/\.env' -- <command>`/);
 });
 
@@ -101,7 +101,7 @@ test("honors a custom dest", async () => {
 test("reports a timeout when no token arrives", async () => {
   const reg = harness(okDeps({ waitForToken: async () => undefined }));
   const text = await run(reg, { name: "K" });
-  assert.match(text, /Timed out/);
+  assert.match(text, /never opened/);
 });
 
 test("surfaces a creel error token", async () => {
@@ -131,7 +131,7 @@ test("a popup that fails with no status keeps the tmux error", async () => {
   }));
   const text = await run(reg, { name: "K" });
   assert.match(text, /Failed to run the creel popup: .*no server running/);
-  assert.match(text, /Ask the user to run `creel K --dest \.env` in their own terminal/);
+  assert.match(text, /Ask the user to run `cd \S+ && creel K --dest \.env` in their own terminal/);
 });
 
 // A dest outside the working directory is refused before any popup opens, with

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { validName, creelCommand, tokenToText, vaultTokenToText, BILLET_ASKS_SOCKET } from "./capture.ts";
+import { validName, creelCommand, tokenToText, vaultTokenToText, BILLET_ASKS_SOCKET, shellWord } from "./capture.ts";
 
 test("validName accepts env identifiers and rejects the rest", () => {
   for (const s of ["A", "OPENAI_API_KEY", "_x", "a1_b2"]) {
@@ -24,13 +24,17 @@ test("creelCommand neutralizes a quote in the destination", () => {
   assert.equal(cmd, "cd -- '/w'\\''d/x#(id)' && exec creel 'K' --dest 'a'\\''b/.env' --status-file '/tmp/s'");
 });
 
+test("a backslash goes outside the quotes, which fish needs too", () => {
+  assert.equal(shellWord(String.raw`a\';id`), String.raw`'a'\\''\'';id'`);
+});
+
 test("tokenToText maps every outcome and never echoes a value", () => {
   assert.match(tokenToText("added", "OPENAI_API_KEY", ".env"), /Added OPENAI_API_KEY to \.env/);
   assert.match(tokenToText("updated", "OPENAI_API_KEY", ".env"), /Updated OPENAI_API_KEY in \.env/);
   assert.match(tokenToText("cancelled", "K", ".env"), /cancelled/i);
   assert.match(tokenToText("error:dest-outside-cwd", "K", ".env", "/p"), /Could not store K: dest must be inside the working directory \(\/p\)/);
-  assert.match(tokenToText(undefined, "K", ".env"), /Timed out/);
-  assert.match(tokenToText("", "K", ".env"), /Timed out/);
+  assert.match(tokenToText(undefined, "K", ".env"), /never opened; .*Ask the user to run `cd \S+ && creel K --dest \.env`/);
+  assert.match(tokenToText("", "K", ".env"), /never opened; .*Ask the user to run `cd \S+ && creel K --dest \.env`/);
   assert.match(tokenToText("weird", "K", ".env"), /unexpected status \(weird\)/);
 });
 

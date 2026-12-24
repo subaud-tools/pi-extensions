@@ -32,10 +32,12 @@ test("parseEvent refuses any payload carrying a value field", () => {
   );
 });
 
-test("savedMessage names the key and dest, points at process.env, and omits the value", () => {
-  const m = savedMessage({ name: "STRIPE_KEY", dest: ".env", action: "added" });
+test("savedMessage names the key and dest, says how to use it, and omits the value", () => {
+  const m = savedMessage({ name: "STRIPE_KEY", dest: "/w/my app/.env", action: "added" });
   assert.match(m, /STRIPE_KEY/);
   assert.match(m, /\.env/);
-  assert.match(m, /process\.env\.STRIPE_KEY/);
+  assert.match(m, /`cd '\/w\/my app' && creel exec STRIPE_KEY --dest \.env -- <command>`/);
+  assert.doesNotMatch(m, /process\.env/);
+  assert.match(savedMessage({ name: "K", dest: "creel's keys on this computer", action: "added" }), /`creel exec K -- <command>`/);
   assert.ok(!/sk-/.test(m));
 });

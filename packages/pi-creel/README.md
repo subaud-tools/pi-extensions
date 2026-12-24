@@ -49,8 +49,8 @@ from `request_secret` states this command directly.
 ## Requirements
 
 - A tmux session (`$TMUX`). Without one, or when the popup can't open, the tool
-  has the agent ask you to run `creel NAME --dest DEST` in your own terminal in
-  the project directory, so the key still never goes into the chat.
+  has the agent give you the `creel NAME --dest DEST` command to run in your own
+  terminal, so the key still never goes into the chat.
 - The `creel` binary on `PATH` (installed via the tackle family download /
   kempt). Without it the tool returns an actionable error.
 

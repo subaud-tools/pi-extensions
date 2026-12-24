@@ -3,6 +3,10 @@
 // value; creel writes only {name, dest, action} to its --event-file, and this
 // code refuses anything carrying a value field.
 
+import { basename, dirname, isAbsolute } from "node:path";
+
+import { shellWord } from "./capture.ts";
+
 export type CreelEvent = { name: string; dest: string; action: "added" | "updated" };
 
 // A legal environment-variable name, mirroring creel's own ValidName.
@@ -35,10 +39,14 @@ export function parseEvent(raw: string): CreelEvent | undefined {
 // captured and where, tells the agent how to reference it, and never carries
 // the value.
 export function savedMessage(e: CreelEvent): string {
+  // creel exec reads a file only from inside its folder; a dest that is no
+  // path is the user's saved keys, which it reads by itself.
+  const use = isAbsolute(e.dest)
+    ? `cd ${shellWord(dirname(e.dest))} && creel exec ${e.name} --dest ${shellWord(basename(e.dest))} -- <command>`
+    : `creel exec ${e.name} -- <command>`;
   return (
     `The user just ${e.action} the secret \`${e.name}\` in \`${e.dest}\` using creel. ` +
-    `The value went straight into that file and is not shown here: reference it as ` +
-    `\`process.env.${e.name}\` (or have your program read \`${e.dest}\` at runtime), and do not ` +
-    `try to read the .env yourself. No action is needed unless you were waiting on this key.`
+    `The value is not shown here. To use it, run \`${use}\`, which puts ${e.name} in that ` +
+    `command's environment only. Do not try to read it yourself. No action is needed unless you were waiting on this key.`
   );
 }
