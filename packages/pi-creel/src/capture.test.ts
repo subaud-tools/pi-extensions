@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { validName, creelCommand, tokenToText, vaultTokenToText, BILLET_ASKS_SOCKET } from "./capture.ts";
+import { validName, creelCommand, tokenToText, vaultTokenToText, BILLET_ASKS_SOCKET, shellWord } from "./capture.ts";
 
 test("validName accepts env identifiers and rejects the rest", () => {
   for (const s of ["A", "OPENAI_API_KEY", "_x", "a1_b2"]) {
@@ -14,14 +14,18 @@ test("validName accepts env identifiers and rejects the rest", () => {
 
 test("creelCommand single-quotes its arguments", () => {
   assert.equal(
-    creelCommand("OPENAI_API_KEY", ".env", "/tmp/creel-status-abc"),
-    "creel 'OPENAI_API_KEY' --dest '.env' --status-file '/tmp/creel-status-abc'",
+    creelCommand("/work/p", "OPENAI_API_KEY", ".env", "/tmp/creel-status-abc"),
+    "cd -- '/work/p' && exec creel 'OPENAI_API_KEY' --dest '.env' --status-file '/tmp/creel-status-abc'",
   );
 });
 
 test("creelCommand neutralizes a quote in the destination", () => {
-  const cmd = creelCommand("K", "a'b/.env", "/tmp/s");
-  assert.equal(cmd, "creel 'K' --dest 'a'\\''b/.env' --status-file '/tmp/s'");
+  const cmd = creelCommand("/w'd/x#(id)", "K", "a'b/.env", "/tmp/s");
+  assert.equal(cmd, "cd -- '/w'\\''d/x#(id)' && exec creel 'K' --dest 'a'\\''b/.env' --status-file '/tmp/s'");
+});
+
+test("a backslash goes outside the quotes, which fish needs too", () => {
+  assert.equal(shellWord(String.raw`a\';id`), String.raw`'a'\\''\'';id'`);
 });
 
 test("tokenToText maps every outcome and never echoes a value", () => {
@@ -29,8 +33,8 @@ test("tokenToText maps every outcome and never echoes a value", () => {
   assert.match(tokenToText("updated", "OPENAI_API_KEY", ".env"), /Updated OPENAI_API_KEY in \.env/);
   assert.match(tokenToText("cancelled", "K", ".env"), /cancelled/i);
   assert.match(tokenToText("error:dest-outside-cwd", "K", ".env", "/p"), /Could not store K: dest must be inside the working directory \(\/p\)/);
-  assert.match(tokenToText(undefined, "K", ".env"), /Timed out/);
-  assert.match(tokenToText("", "K", ".env"), /Timed out/);
+  assert.match(tokenToText(undefined, "K", ".env"), /never opened; .*Ask the user to run `cd \S+ && creel K --dest \.env`/);
+  assert.match(tokenToText("", "K", ".env"), /never opened; .*Ask the user to run `cd \S+ && creel K --dest \.env`/);
   assert.match(tokenToText("weird", "K", ".env"), /unexpected status \(weird\)/);
 });
 
@@ -39,8 +43,8 @@ test("a successful capture tells the model how to consume the secret", () => {
     const text = tokenToText(token, "TYPESAFE_API_KEY", ".env");
     // Points at the containment path (creel exec) with the real var name...
     assert.match(text, /creel exec TYPESAFE_API_KEY -- /);
-    // ...and the relaunch fallback...
-    assert.match(text, /process\.env\.TYPESAFE_API_KEY/);
+    // ...promises nothing that loads the .env into pi...
+    assert.doesNotMatch(text, /process\.env|relaunch/);
     // ...and steers the model away from reading the .env itself.
     assert.match(text, /do not read|don't read/i);
   }
@@ -64,4 +68,10 @@ test("vaultTokenToText names the vault, never a file, and never repeats an unkno
 
 test("tokenToText knows no-answer", () => {
   assert.match(tokenToText("no-answer", "K", ".env"), /Nobody answered within two minutes; nothing was recorded for K/);
+});
+
+test("creel exec is given --dest when the file is not .env", () => {
+  assert.match(tokenToText("added", "K", ".env"), /`creel exec K -- <command>`/);
+  assert.match(tokenToText("added", "K", "config/.env"), /`creel exec K --dest config\/\.env -- <command>`/);
+  assert.match(tokenToText("updated", "K", "my dir/.env"), /`creel exec K --dest 'my dir\/\.env' -- <command>`/);
 });

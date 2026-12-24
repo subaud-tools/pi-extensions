@@ -37,15 +37,41 @@ export function validName(s: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
 }
 
+// shq quotes s for a shell. tmux runs the popup's command with the user's own
+// shell, and fish reads \\ and \' inside single quotes, so a backslash goes
+// outside the quotes as a quote does: the same in sh, zsh and fish.
 function shq(s: string): string {
-  return "'" + s.replace(/'/g, "'\\''") + "'";
+  return "'" + s.replace(/['\\]/g, (c) => "'\\" + c + "'") + "'";
 }
 
-// creelCommand is the sh command tmux display-popup runs. name/dest/status are
-// single-quoted; the popup's creel writes the value to dest and the token to
-// status.
-export function creelCommand(name: string, dest: string, statusFile: string): string {
-  return `creel ${shq(name)} --dest ${shq(dest)} --status-file ${shq(statusFile)}`;
+// shellWord is s as one word of a shell command: quoted only when it holds
+// anything a shell would read.
+export function shellWord(s: string): string {
+  return /^[A-Za-z0-9._/-]+$/.test(s) ? s : shq(s);
+}
+
+// creelCommand is the sh command tmux display-popup runs. The folder is entered
+// here, not with display-popup -d: tmux expands formats there, so a folder
+// named x#(cmd) would run cmd. The popup's creel writes the value to dest and
+// the token to statusFile.
+export function creelCommand(cwd: string, name: string, dest: string, statusFile: string): string {
+  return `cd -- ${shq(cwd)} && exec creel ${shq(name)} --dest ${shq(dest)} --status-file ${shq(statusFile)}`;
+}
+
+// execCommand uses name from dest, which it names unless it is the .env creel
+// exec reads by itself.
+function execCommand(name: string, dest: string): string {
+  const from = dest === ".env" ? "" : ` --dest ${shellWord(dest)}`;
+  return `creel exec ${name}${from} -- <command>`;
+}
+
+// ownTerminalText is what to do when no popup can open: the user runs creel
+// themselves, so the value still never passes through the chat.
+export function ownTerminalText(name: string, dest: string, cwd: string = process.cwd()): string {
+  return (
+    `Ask the user to run \`cd ${shellWord(cwd)} && creel ${name} --dest ${shellWord(dest)}\` in their own terminal, ` +
+    `then use it with \`${execCommand(name, dest)}\`.`
+  );
 }
 
 // tokenToText maps creel's status token to the reply the model sees. It never
@@ -75,15 +101,19 @@ export function tokenToText(
   cwd: string = process.cwd(),
 ): string {
   if (token === undefined || token === "") {
-    return `Timed out waiting for the creel popup; nothing was recorded for ${name}.`;
+    // tmux also exits 0 having opened nothing, when a popup or a menu is
+    // already open there.
+    return (
+      `The creel popup closed without an answer, or never opened; nothing was recorded for ${name}. ` +
+      `If the user saw no popup: ${ownTerminalText(name, dest, cwd)}`
+    );
   }
-  // howToUse tells the model the two supported ways to consume a mid-session
-  // secret without ever handling the value itself. It must never suggest
+  // howToUse tells the model how to consume a mid-session secret without ever
+  // handling the value itself. It must never suggest
   // reading the .env directly (the value must not enter the harness/context).
   const howToUse =
-    ` The value was not shown here. To use it, run \`creel exec ${name} -- <command>\`` +
-    ` (that puts ${name} in the command's environment only), or read \`process.env.${name}\`` +
-    ` after a relaunch. Do not read ${dest} yourself.`;
+    ` The value was not shown here. To use it, run \`${execCommand(name, dest)}\`` +
+    ` (that puts ${name} in the command's environment only). Do not read ${dest} yourself.`;
   switch (token) {
     case "added":
       return `Added ${name} to ${dest} (chmod 600).` + howToUse;
