@@ -32,7 +32,7 @@ test("register omits the alias when none is given, letting muster fall back to t
 test("become passes --no-inject so a rename cannot type back into its own pane", () => {
   const r = recorder();
   become("new-name", { run: r.run });
-  assert.deepEqual(r.calls[0].args, ["become", "new-name", "--no-inject"]);
+  assert.deepEqual(r.calls[0].args, ["rename", "new-name", "--no-inject"]);
 });
 
 test("become with an empty name does nothing rather than claiming an empty alias", () => {

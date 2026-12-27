@@ -113,7 +113,7 @@ export function sessionEnd(opts: { sessionId: string; run?: Run }): void {
 }
 
 // Adapts a plain arg-list call onto the new (cmd, args, input) => stdout
-// seam for register/become, which carry no payload and ignore any reply.
+// seam for register/rename, which carry no payload and ignore any reply.
 function call(args: string[], run: Run): void {
   try {
     run(MUSTER, args, "");
@@ -141,7 +141,7 @@ export function register(opts: { alias?: string; run?: Run } = {}): void {
   call([...args, "--model", "pi"], run);
 }
 
-// --no-inject: become normally types the new name into the agent's pane so
+// --no-inject: `muster rename` normally types the new name into the agent's pane so
 // the harness session name follows. Our caller is a handler already reacting
 // to a rename, so typing it back would loop text into the pane that just
 // renamed itself. muster's own help names this exact case, and Claude Code's
@@ -149,5 +149,5 @@ export function register(opts: { alias?: string; run?: Run } = {}): void {
 export function become(name: string, deps: { run?: Run } = {}): void {
   if (!name) return;
   const run = deps.run ?? defaultRun;
-  call(["become", name, "--no-inject"], run);
+  call(["rename", name, "--no-inject"], run);
 }

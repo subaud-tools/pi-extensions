@@ -289,7 +289,7 @@ test("the loop guard resets once mail clears: a third settle with no reason re-a
   assert.equal(sent.length, 1);
 });
 
-test("session_info_changed renames tmux and calls become with --no-inject", async () => {
+test("session_info_changed renames tmux and calls muster rename with --no-inject", async () => {
   const { pi, fire } = fakePi();
   const tmuxCalls: string[][] = [];
   const musterCalls: Array<{ args: string[] }> = [];
@@ -300,8 +300,8 @@ test("session_info_changed renames tmux and calls become with --no-inject", asyn
   });
   await fire("session_info_changed", { name: "new-name" });
   assert.ok(tmuxCalls.some((a) => a[0] === "rename-session"), "expected a tmux rename");
-  const becomeCall = musterCalls.find((c) => c.args[0] === "become");
-  assert.deepEqual(becomeCall?.args, ["become", "new-name", "--no-inject"]);
+  const becomeCall = musterCalls.find((c) => c.args[0] === "rename");
+  assert.deepEqual(becomeCall?.args, ["rename", "new-name", "--no-inject"]);
 });
 
 test("a bare /name keeps the session's project prefix, like prefix T", async () => {
@@ -319,8 +319,8 @@ test("a bare /name keeps the session's project prefix, like prefix T", async () 
   await fire("session_info_changed", { name: "new-work" });
   const rename = tmuxCalls.find((a) => a[0] === "rename-session");
   assert.ok(rename?.includes("proj/new-work"), `expected proj/new-work, got ${JSON.stringify(rename)}`);
-  const becomeCall = musterCalls.find((c) => c.args[0] === "become");
-  assert.deepEqual(becomeCall?.args, ["become", "proj/new-work", "--no-inject"]);
+  const becomeCall = musterCalls.find((c) => c.args[0] === "rename");
+  assert.deepEqual(becomeCall?.args, ["rename", "proj/new-work", "--no-inject"]);
 });
 
 test("a /name carrying '/' is taken verbatim: the re-homing escape hatch", async () => {
@@ -332,8 +332,8 @@ test("a /name carrying '/' is taken verbatim: the re-homing escape hatch", async
     runMuster: (_c, args) => { musterCalls.push({ args }); return ""; },
   });
   await fire("session_info_changed", { name: "other/work" });
-  const becomeCall = musterCalls.find((c) => c.args[0] === "become");
-  assert.deepEqual(becomeCall?.args, ["become", "other/work", "--no-inject"]);
+  const becomeCall = musterCalls.find((c) => c.args[0] === "rename");
+  assert.deepEqual(becomeCall?.args, ["rename", "other/work", "--no-inject"]);
 });
 
 test("muster's prefixed /name echo does not round-trip a second become", async () => {
@@ -346,7 +346,7 @@ test("muster's prefixed /name echo does not round-trip a second become", async (
   });
   await fire("session_info_changed", { name: "new-work" });
   await fire("session_info_changed", { name: "proj/new-work" });
-  const becomeCalls = musterCalls.filter((c) => c.args[0] === "become");
+  const becomeCalls = musterCalls.filter((c) => c.args[0] === "rename");
   assert.equal(becomeCalls.length, 1, "the composed-name echo must be recognized as our own rename");
 });
 
@@ -358,7 +358,7 @@ test("a cleared name renames nothing rather than claiming an empty alias", async
     runMuster: (_c, args) => { musterCalls.push({ args }); return ""; },
   });
   await fire("session_info_changed", { name: undefined });
-  assert.ok(!musterCalls.some((c) => c.args[0] === "become"), "an empty name must not become");
+  assert.ok(!musterCalls.some((c) => c.args[0] === "rename"), "an empty name must not become");
 });
 
 test("repeating the same name is a no-op: only the first occurrence renames and becomes", async () => {
@@ -372,7 +372,7 @@ test("repeating the same name is a no-op: only the first occurrence renames and 
   });
   await fire("session_info_changed", { name: "same-name" });
   await fire("session_info_changed", { name: "same-name" });
-  const becomeCalls = musterCalls.filter((c) => c.args[0] === "become");
+  const becomeCalls = musterCalls.filter((c) => c.args[0] === "rename");
   const renameCalls = tmuxCalls.filter((a) => a[0] === "rename-session");
   assert.equal(becomeCalls.length, 1, "the outside-in echo must not round-trip a second become");
   assert.equal(renameCalls.length, 1);
