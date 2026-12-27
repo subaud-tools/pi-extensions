@@ -38,6 +38,6 @@ test("savedMessage names the key and dest, says how to use it, and omits the val
   assert.match(m, /\.env/);
   assert.match(m, /`cd '\/w\/my app' && creel exec STRIPE_KEY --dest \.env -- <command>`/);
   assert.doesNotMatch(m, /process\.env/);
-  assert.match(savedMessage({ name: "K", dest: "creel's keys on this computer", action: "added" }), /`creel exec K -- <command>`/);
+  assert.match(savedMessage({ name: "K", dest: "creel's secrets on this device", action: "added" }), /`creel exec K -- <command>`/);
   assert.ok(!/sk-/.test(m));
 });

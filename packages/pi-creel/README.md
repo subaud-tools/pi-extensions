@@ -1,6 +1,6 @@
 # pi-creel
 
-`request_secret` for the pi coding agent — capture an API key into a local
+`request_secret` for the pi coding agent — capture a secret into a local
 `.env` **without it ever entering the chat/context**.
 
 When the model needs a secret, it calls `request_secret` instead of asking the
@@ -33,13 +33,13 @@ Off billet nothing changes.
 ## Consuming the secret
 
 The value is written to `.env` mid-session, and nothing loads `.env` into pi, so
-the model can't read `process.env.NAME`. It uses the key this way, which keeps
+the model can't read `process.env.NAME`. It uses the secret this way, which keeps
 the value out of the chat/context:
 
 - **`creel exec NAME[,NAME2,...] -- <command>`** runs `<command>` with each
   value in its environment **only** — never printed, never in argv, never in an
-  error (a missing key is a hard error naming just the key). This is the
-  language-agnostic way to hand a mid-session key to a child process
+  error (a missing name is a hard error naming just the name). This is the
+  language-agnostic way to hand a mid-session secret to a child process
   (`creel exec OPENAI_API_KEY -- node run.mjs`). When the file isn't `.env`, name
   it: `creel exec NAME --dest config/.env -- <command>`.
 
@@ -50,7 +50,7 @@ from `request_secret` states this command directly.
 
 - A tmux session (`$TMUX`). Without one, or when the popup can't open, the tool
   has the agent give you the `creel NAME --dest DEST` command to run in your own
-  terminal, so the key still never goes into the chat.
+  terminal, so the secret still never goes into the chat.
 - The `creel` binary on `PATH` (installed via the tackle family download /
   kempt). Without it the tool returns an actionable error.
 

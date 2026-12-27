@@ -1,6 +1,6 @@
 // pi-creel — the request_secret tool.
 //
-// When the model needs an API key it calls request_secret instead of asking
+// When the model needs a secret it calls request_secret instead of asking
 // the user to paste it into chat. This wiring resolves tmux, opens a
 // display-popup running the creel binary, and waits for creel to write a
 // status token to a temp file. The captured value goes straight from the popup
@@ -135,7 +135,7 @@ function defaultSpawnPopup(tmux: TmuxContext, command: string): Promise<void> {
       "-E",
       "-w", POPUP_WIDTH,
       "-h", POPUP_HEIGHT,
-      "-T", " creel · request_secret ",
+      "-T", " creel ",
       command,
     ],
     { timeout: 0 },

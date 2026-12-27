@@ -40,13 +40,13 @@ export function parseEvent(raw: string): CreelEvent | undefined {
 // the value.
 export function savedMessage(e: CreelEvent): string {
   // creel exec reads a file only from inside its folder; a dest that is no
-  // path is the user's saved keys, which it reads by itself.
+  // path is the user's saved secrets, which it reads by itself.
   const use = isAbsolute(e.dest)
     ? `cd ${shellWord(dirname(e.dest))} && creel exec ${e.name} --dest ${shellWord(basename(e.dest))} -- <command>`
     : `creel exec ${e.name} -- <command>`;
   return (
     `The user just ${e.action} the secret \`${e.name}\` in \`${e.dest}\` using creel. ` +
     `The value is not shown here. To use it, run \`${use}\`, which puts ${e.name} in that ` +
-    `command's environment only. Do not try to read it yourself. No action is needed unless you were waiting on this key.`
+    `command's environment only. Do not try to read it yourself. No action is needed unless you were waiting on this secret.`
   );
 }
